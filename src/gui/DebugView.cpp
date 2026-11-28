@@ -570,7 +570,9 @@ void DebugView::render_flow_list()
         const bool err = i < flow_states_.size() && !flow_states_[i]->log.error().empty();
         ImGui::PushID(static_cast<int>(i));
         if (err) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.85f, 0.2f, 0.1f, 1.0f));
-        if (ImGui::Selectable(specs[i].name.c_str()))
+        const float x_w = ImGui::GetFrameHeight();
+        if (ImGui::Selectable(specs[i].name.c_str(), false, ImGuiSelectableFlags_None,
+                              ImVec2(std::max(ImGui::GetContentRegionAvail().x - x_w - ImGui::GetStyle().ItemSpacing.x, 1.0f), 0)))
             open_flow_tab(i);
         if (err) ImGui::PopStyleColor();
         if (ImGui::IsItemHovered() && err)
@@ -578,6 +580,19 @@ void DebugView::render_flow_list()
         if (ImGui::BeginPopupContextItem("##flowctx")) {
             if (ImGui::MenuItem("Open")) open_flow_tab(i);
             if (ImGui::MenuItem("Delete")) remove = i;
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - x_w);
+        if (ImGui::Button("x", ImVec2(x_w, 0))) ImGui::OpenPopup("##del");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Delete flow");
+        if (ImGui::BeginPopup("##del")) {
+            ImGui::Text("Delete flow '%s'?", specs[i].name.c_str());
+            if (ImGui::Button("Delete")) {
+                remove = i;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
         ImGui::PopID();

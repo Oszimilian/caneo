@@ -39,6 +39,8 @@ int main(int argc, char* argv[])
     check(a.pipeline == b.pipeline, "pipeline");
     check(a.xcp == b.xcp, "xcp");
     check(a.xcp_targets == b.xcp_targets, "xcp targets");
+    check(a.eth == b.eth, "eth");
+    check(a.flows == b.flows, "flows");
     for (std::size_t i = 0; i < a.interfaces.size() && i < b.interfaces.size(); ++i)
         check(a.interfaces[i].fd == b.interfaces[i].fd && a.interfaces[i].data_baudrate == b.interfaces[i].data_baudrate,
               std::format("CAN FD of {}", a.interfaces[i].name));

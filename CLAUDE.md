@@ -79,7 +79,9 @@ A CAN bus visualization and send tool written in C++23.
 - GUI: nothing is set up or opened at start. Menu bar "Start" runs `plan_setup()` + `run_privileged()` (ONE pkexec/sudo call, none if
   nothing has to change) on a worker thread and then opens the sockets on the asio thread; "Stop" closes them (`run_gui.cpp`, `Gui::render_channel_button`).
   `--log` starts the channels immediately. TUI / headless still call `setup_interfaces()` at start
-- GUI modes: Live / Debug / DBC / XCP / Settings (`Gui::Mode`); Settings fills the work area (`SettingsWindow::render_full`)
+- GUI: main menu bar centre = domain toggle CAN | ETH (`Gui::Domain`); a second bar below (`render_mode_bar()`,
+  `BeginViewportSideBar`) holds the modes of the domain. CAN: Live / Debug / DBC / XCP / Settings (`Gui::Mode`); Settings fills
+  the work area (`SettingsWindow::render_full`). ETH: Live / PROTO / Settings (`Gui::EthMode`, see "Ethernet mode")
 
 ## Interface setup (`src/setup/`)
 - `plan_setup(Config)` -> privileged commands; `run_privileged()`; `setup_interfaces(Config)` = both for the CLI modes
@@ -106,7 +108,10 @@ A CAN bus visualization and send tool written in C++23.
 - Simulink (MABY REALTIME): `CORE/model/model_build.m` builds with DefaultParameterBehavior=Tunable + OptimizeBlockIOStorage=off
   (not saved to the .slx) and writes `_BUILD/model_ert_rtw/model.a2l` (`coder.asap2.export`, LONG_IDENTIFIER = block path from the
   code descriptor, ECU addresses via MapFile from `_BUILD/linux/model` if it exists)
-- `XcpCanTransport`: own raw socket per master (filter on the slave ID, FD frames, MTU check), blocking with poll()
+- Transports (`XcpTransport` base): `XcpCanTransport` = own raw socket per master (filter on the slave ID, FD frames, MTU check), blocking with poll();
+  `XcpGrpcTransport` for `grpc_socketcan` channels (`XcpTargetConfig::grpc` / `remote` from the pipeline): checks the channel via ListInterfaces
+  (fd from the server), CROs via the Send RPC (`fd` flag -> server `set_fd_send_fn`, FD frame also for <= 8 bytes), own Subscribe stream
+  filtered on rx_id (server sends initial metadata once subscribed). `XcpMaster::set_transport_factory()`; `caneo_xcp_test --grpc host:port`
 - `XcpMaster`: worker thread (`std::jthread`), requests queued (connect, disconnect, set_measurements, write, read).
   CONNECT (byte order, MAX_CTO/DTO), GET_ID, GET_DAQ_PROCESSOR/RESOLUTION/EVENT_INFO. Polling = SHORT_UPLOAD every poll_ms;
   DAQ = one dynamic list per event (FREE/ALLOC_DAQ/ODT/ODT_ENTRY, WRITE_DAQ, SET_DAQ_LIST_MODE, START_STOP), first-fit ODT packing,
@@ -122,12 +127,47 @@ A CAN bus visualization and send tool written in C++23.
 - Testing without hardware: `scripts/xcp_sim.py` (XCP slave on vcan, DAQ + timestamps, `--fd`, `--id-field`) and
   `build/caneo_xcp_test` (selftest incl. A2L parsing / ELF or A2L listing (`--a2l f [--elf f]`) / CLI master), test ELF from `tests/data/xcp_target.c`
 
+## Ethernet mode (`src/eth/`, GUI only) — UDP messages encoded with protobuf
+- Config `eth:` (`EthConfig`): `pipeline` (a `PipelineSpec` with own block types, new `PipelineNodeSpec` fields host/port/proto/
+  message/code/period_ms), `graphs` (ETH live graphs), `proto_history`. An ETH-only config (no `interfaces:`) loads
+- Blocks (`eth::in_ports/out_ports`): `udp_in` (bind host + port) -> `proto_decode` (.proto file only; block name = stream name)
+  -> `live` / `process` -> `proto_encode` (.proto file only; block name = output name) -> `udp_out` (host + port). `process` ("Flows") =
+  the live flows: no settings, the block lists them with enable checkboxes (`FlowEngine::set_enabled`). The message type is chosen in
+  the flow blocks, not in Decode / Encode (`PipelineNodeSpec::message` is no longer read / written)
+- Started with "Start" in the menu bar (`Gui::start_eth()` after the CAN start, also for an ETH-only config; `--log` too), stopped by
+  "Stop"; nothing runs before. `AppState::apply_eth()` only restarts a running pipeline (Apply, leaving ETH > Settings, config load)
+- `ProtoSchema`: .proto parsed at runtime (`compiler::Importer`, imports relative to the file + /usr/include), `DynamicMessageFactory`;
+  `load_text()` for the editor buffer; `ProtoCache` (path -> schema, reload on mtime) in `AppState::protos()`
+- `proto_value`: `flatten()` = numeric fields as `DecodedSignal` paths (`a.b`, `list[2].x`, `map[key]`, enums as numbers, strings skipped),
+  `field_paths()` for pickers, `set_path()` (creates list elements / map entries), `to_lua()` / `from_lua()`
+- `EthRuntime` (one in run_gui, `AppState::eth_runtime()`): `configure(spec)` parses protos on the calling thread, then on the io
+  thread closes the old graph and opens the sockets (UDP receive via recvmsg + SO_TIMESTAMPNS = kernel receive time);
+  `snapshot()` = one `EthStreamStats` per stream and message type of its file (count/rate/age/delta/bytes/errors/last fields/text)
+  + block status. A datagram is parsed as every type of the file and published as each one that parses with no unknown fields
+  (`clean()`, also sub-messages): it does not name its type, so it can show up under several. `send(stream, message, fields)`
+  (io thread) = message of that type from field paths -> the block's UDP Out blocks (+ live frame)
+- Every decoded or sent message becomes a `CanFrame` (interface `eth/<stream>`, id 0, msg_name = message type, decoded = flattened)
+  -> `Gui::update_eth()` (ETH graphs; `GraphWindow::update` also compares msg_name for `eth/` series), `SignalStore`, local MCAP
+  log as scalars `eth/<stream>/<message>/<field>` at the receive time (`LogController::log_scalar_at`)
+- Flow blocks `udp_in` (like can_in on `eth/<stream>`) and `udp_out` (interface `eth/<encode block>`, signals = field paths, period_ms /
+  sig_values / Send now like can_out, `Flow::set_eth_send` -> `FlowEngine::set_eth_send_fn` -> `EthRuntime::send`). In the ETH view
+  (`FlowEditorWindow::set_eth()`) the menu offers them instead of CAN In / Out; `eth_combo()` = one filterable list "<message> [stream]"
+  = every type of every decode (in) / encode (out) block of the running pipeline (`EthRuntime::applied()`)
+- GUI: ETH Live = `EthMessagesWindow` ("ETH Messages", like the CAN trace: search, Stream | Message | Bytes | Δ | Signals, one row per
+  stream + type with traffic, fields as sub-rows, right-click -> plot, double-click -> first graph) + `GraphWindow("ETH Graphs")`
+  + the shared Flows / Flow Editor windows, same dockspace as CAN Live. ETH Settings = `EthPipelineWindow` (imnodes, link rules,
+  "Apply" restarts the running pipeline). PROTO = `ProtoEditor` (Structure: messages / fields / enums on a
+  `FileDescriptorProto`, rewritten by `proto_text::print()`; Text tab keeps comments; compile check via `ProtoSchema::load_text`)
+- Tests: `caneo_eth_test tests/data/eth_test.proto` (schema, Lua <-> protobuf, text round trip, UDP round trip), `tests/data/eth.yaml`
+
 ## Socket hierarchy (`src/socket/`)
 - `Socket` — base class for any incoming data source
 - `SocketCAN` — derived from `Socket`; reads from a Linux SocketCAN interface asynchronously via `boost::asio`
   - `CAN_RAW_RECV_OWN_MSGS` is enabled so self-sent frames appear in the trace
   - RX timestamps via SO_TIMESTAMPING: hardware timestamps run on the adapter/driver clock (peak_usb: CLOCK_MONOTONIC),
     so they are mapped to the wall clock with `hw_offset_` (smallest now - hw seen, reset on > 1 s jumps); software ts = realtime
+  - gRPC: the server sends `frame.timestamp()` (its RX timestamp) as `timestamp_us`; `SocketGrpc::map_remote_time()` maps it to the
+    local clock the same way (smallest local - remote offset), so the spacing measured at the remote hardware is kept
   - Has `send(uint64_t id, const std::vector<uint8_t>& data)` for transmitting frames
 
 ## Frame hierarchy (`src/frame/`)
@@ -175,7 +215,7 @@ A CAN bus visualization and send tool written in C++23.
 - GUI: Trace signal context menu "Add guard..." creates a guard flow (`FlowsWindow::guard_template`)
 
 ## Flows (`src/flow/`) — block diagrams (config `flows:`), GUI only
-- GUI: `FlowsWindow` ("Flows", left dock) lists the live flows (run/stop, status, duplicate/delete); a click opens the
+- GUI: `FlowsWindow` ("Flows", left dock) lists the live flows (run/stop, status, "x" = delete with confirmation, right-click on the name: open/duplicate/delete); a click opens the
   flow in `FlowEditorWindow`. Debug view shows its own offline flows as tabs
 - Control blocks (live): `slider` (value goes into the running flow at once via `FlowEngine::set_control`, no Apply; value is saved), `button`
   (1 for one step, not sent to CAN), `rs` (RS flip-flop S/R -> Q, !Q, `op` R|S = dominant), `switch` (a, b, ctrl -> ctrl>0.5 ? b : a). Offline: slider = const, button = 0
@@ -191,7 +231,8 @@ A CAN bus visualization and send tool written in C++23.
   unconnected `can_out` inputs keep the DBC default. `FlowEngine` — like `GuardEngine` (posts to io, snapshot for the GUI);
   flows are built on the GUI thread (`ActionFactory::model_for` is not thread-safe)
 - Navigation of every imnodes editor (`src/gui/ImNodesPan.hpp`, `ImNodesZoom`): wheel = zoom (emulated: window font scale + scaled ImGui/imnodes style + node
-  positions; stored positions stay unscaled), right-drag / middle / Alt+left-drag = pan, Shift+wheel sideways, toolbar -/+/100%
+  positions; stored positions stay unscaled), right-drag / middle / Alt+left-drag = pan, Shift+wheel sideways, toolbar -/+/100%/Fit,
+  Space = fit the whole diagram like Simulink (`want_fit()` + `fit(ids, canvas)`)
 - `FlowEditorWindow` — imnodes (fetched in `cmake/ImGui.cmake`), edits a working copy, "Apply" (re)starts the flow;
   right-click on the canvas adds blocks, Delete removes the selection, live values are shown at the ports
 
@@ -240,7 +281,8 @@ A CAN bus visualization and send tool written in C++23.
 - `GuiStyle` — fonts (embedded Roboto/Cousine, see `cmake/EmbedFile.cmake`) rebuilt at `16px * scale`, style scaling, theme
 - Windows: `TraceContainerWindow`/`TraceWindow`, `GraphWindow` (ring buffer + min/max decimation, Live/Paused,
   Auto-Y, Fit, Default), `SendWindow` (sends a frame directly; "Periodic as flow" creates a CAN Out flow), `FlowsWindow`,
-  `SettingsWindow`, `ModelWindow`; `FileBrowser` is a small modal file dialog (call `render()` in the same ID scope as `open()`)
+  `SettingsWindow`, `ModelWindow`; `FileBrowser` is a small modal file dialog (call `render()` in the same ID scope as `open()`);
+  every chosen file goes into `~/.config/caneo/recent_files` (`src/config/RecentFiles.*`), the dialog lists the matching ones as "Recent"
 
 ## Debug mode (`src/gui/DebugView.*`, `src/debug/LogDocument.*`)
 - `Gui::Mode` Live/Debug, 2-segment toggle centred in the menu bar (`render_mode_toggle()`), default Live. In Debug the

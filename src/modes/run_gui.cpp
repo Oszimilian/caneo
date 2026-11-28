@@ -3,6 +3,7 @@
 #include "compat/print.hpp"
 #include "config/RecentConfigs.hpp"
 #include "gui/AppState.hpp"
+#include "eth/EthRuntime.hpp"
 #include "gui/FlowEditorWindow.hpp"
 #include "flow/FlowEngine.hpp"
 #include "flow/Legacy.hpp"
@@ -27,6 +28,7 @@
 #include <algorithm>
 
 #include <boost/asio.hpp>
+#include <chrono>
 #include <csignal>
 #include <future>
 #include <mutex>
@@ -68,6 +70,8 @@ bool run_gui(AppConfig& app)
     flow_engine.set_model_fn([&model_cache](const std::string& iface) { return model_cache.model_for(iface); });
 
     AppState app_state(app.config, app.config_path, model_cache, flow_engine);
+    EthRuntime eth_runtime(io);   // ETH mode: UDP + protobuf pipeline, started once the asio thread runs
+    app_state.set_eth_runtime(&eth_runtime);
     // the Send window sends from the GUI thread: hand the frame to the asio thread
     app_state.set_send_fn([&io, send_fn](const std::string& iface, uint64_t id, const std::vector<uint8_t>& data) {
         boost::asio::post(io, [send_fn, iface, id, data] { send_fn(iface, id, data); });
@@ -80,6 +84,7 @@ bool run_gui(AppConfig& app)
 
     apply_graph_config(app.config, *gui->graph_window(),
                        [&model_cache](const std::string& iface) { return model_cache.model_for(iface); });
+    apply_plain_graphs(app.config.eth.graphs, *gui->eth_graph_window());
 
     if (!app.config_found)
         gui->search_config();
@@ -111,10 +116,29 @@ bool run_gui(AppConfig& app)
     if (local_lc)
         app_state.set_scalar_log([local_lc](const std::string& topic, double v) { local_lc->log_scalar(topic, v); });
 
+    // decoded / sent ETH messages: ETH graphs + SignalStore (flows read them like CAN signals, interface eth/<name>)
+    // + the running log (MCAP topic eth/<stream>/<message>/<field>, at the receive time)
+    eth_runtime.set_frame_fn([gui, &signal_store, local_lc](const CanFrame& f) {
+        gui->update_eth(f);
+        signal_store.update(f);
+        if (local_lc) {
+            const auto ns = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(f.timestamp().time_since_epoch()).count());
+            const std::string prefix = f.header().interface + "/" + f.msg_name() + "/";   // eth/<stream>/<message>/<field>
+            for (const auto& s : f.decoded()) local_lc->log_scalar_at(prefix + s.name, s.value, ns);
+        }
+    });
+
     // Scope blocks of the flows: plotted like guard outputs and logged.
     flow_engine.set_output_fn([gui, local_lc](const std::string& flow, const std::string& scope, double v) {
         gui->graph_window()->push_value(GraphWindow::GUARD_IFACE, FlowEditorWindow::series_name(flow, scope), v);
+        gui->eth_graph_window()->push_value(GraphWindow::GUARD_IFACE, FlowEditorWindow::series_name(flow, scope), v);
         if (local_lc) local_lc->log_scalar(FlowEditorWindow::series_name(flow, scope), v);
+    });
+    // UDP Out blocks of the flows send through the ETH pipeline (both run on the asio thread)
+    flow_engine.set_eth_send_fn([&eth_runtime](const std::string& stream, const std::string& message,
+                                                const std::vector<std::pair<std::string, double>>& fields) {
+        return eth_runtime.send(stream, message, fields);
     });
     flow_engine.add_all(app.config.flows);
 
@@ -122,6 +146,9 @@ bool run_gui(AppConfig& app)
     if (app.grpc_server) {
         grpc_server = std::make_unique<CanStreamServer>(app.grpc_port);
         grpc_server->set_send_fn(send_fn);
+        grpc_server->set_fd_send_fn([&socket_map](const std::string& iface, uint64_t id, const std::vector<uint8_t>& data) {
+            if (auto it = socket_map.find(iface); it != socket_map.end()) it->second->send(id, data, true);
+        });
         grpc_server->set_interfaces(app.config.interfaces);
     }
 

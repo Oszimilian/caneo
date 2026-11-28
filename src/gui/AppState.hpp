@@ -5,11 +5,14 @@
 #include "send/ModelCache.hpp"
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 class GraphWindow;
+class EthRuntime;
+class ProtoCache;
 
 // GUI-side owner of the configuration (render thread only).
 //
@@ -36,6 +39,15 @@ public:
 
     void set_graph_window(GraphWindow* gw) { graph_window_ = gw; }
     GraphWindow* graph_window() const      { return graph_window_; }
+
+    // Ethernet mode: graphs of the ETH live view, the running UDP / protobuf pipeline, parsed .proto files (render thread)
+    void set_eth_graph_window(GraphWindow* gw) { eth_graph_window_ = gw; }
+    GraphWindow* eth_graph_window() const      { return eth_graph_window_; }
+    void set_eth_runtime(EthRuntime* rt)       { eth_runtime_ = rt; }
+    EthRuntime*  eth_runtime() const           { return eth_runtime_; }
+    ProtoCache&  protos();
+    // Restarts the running ETH pipeline with config().eth.pipeline (no-op while stopped); problems go to the status line.
+    void apply_eth();
 
     // True if interfaces/DBCs/baudrates/vcan differ from the running setup.
     bool channels_changed() const { return !config_.same_channels(running_); }
@@ -91,6 +103,9 @@ private:
     FlowEngine&             flows_;
     SendFn                  send_fn_;
     GraphWindow*            graph_window_ = nullptr;
+    GraphWindow*            eth_graph_window_ = nullptr;
+    EthRuntime*             eth_runtime_ = nullptr;
+    std::shared_ptr<ProtoCache> protos_;
     bool                    restart_requested_ = false;
     std::string             saved_yaml_;           // content of the last save/load
     std::function<std::optional<DebugSession>()> debug_snapshot_;

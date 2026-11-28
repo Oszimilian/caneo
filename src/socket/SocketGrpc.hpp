@@ -5,6 +5,8 @@
 
 #include <boost/asio.hpp>
 #include <atomic>
+#include <chrono>
+#include <optional>
 #include <format>
 #include <memory>
 #include <ostream>
@@ -30,6 +32,8 @@ public:
     friend std::ostream& operator<<(std::ostream& os, const SocketGrpc& s);
 
 private:
+    std::chrono::system_clock::time_point map_remote_time(int64_t remote_us);   // reader thread only
+
     boost::asio::io_context& io_;
     std::string              interface_;
     std::string              server_address_;
@@ -37,6 +41,7 @@ private:
     std::atomic<bool>        running_{false};
     std::atomic<bool>        connected_{false};
     std::thread              reader_thread_;
+    std::optional<std::chrono::microseconds> remote_offset_;   // our clock - server clock (see map_remote_time)
 
     // Protects current_ctx_ so stop() can cancel an in-progress Read()
     std::mutex           ctx_mutex_;

@@ -44,3 +44,12 @@ void apply_graph_config(const Config& config, GraphWindow& graph_window, const M
         }
     }
 }
+
+void apply_plain_graphs(const std::vector<GraphConfig>& graphs, GraphWindow& graph_window)
+{
+    for (const auto& graph : graphs) {
+        const size_t idx = graph_window.add_graph(graph.name, graph.window_s, graph.auto_y);
+        for (const auto& sig : graph.signals)
+            graph_window.add_signal(idx, sig.interface, 0, sig.msg, sig.signal, 0.0, 0.0, sig.y_axis, sig.y_min, sig.y_max);
+    }
+}

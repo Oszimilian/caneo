@@ -17,9 +17,10 @@ void CanStreamService::broadcast(const CanFrame& frame) {
     proto.set_brs(frame.header().brs);
     const auto& payload = frame.payload();
     proto.set_data(std::string(payload.begin(), payload.end()));
+    // RX timestamp of the frame (hardware / kernel, see SocketCAN::readFrame), not the time of forwarding
     proto.set_timestamp_us(
         std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::system_clock::now().time_since_epoch())
+            frame.timestamp().time_since_epoch())
         .count());
 
     std::lock_guard lock(subs_mutex_);
@@ -51,6 +52,8 @@ grpc::Status CanStreamService::Subscribe(grpc::ServerContext*,
         std::lock_guard lock(subs_mutex_);
         subscribers_.push_back(sub);
     }
+    // tells the client that the subscription is registered (XCP waits for it before its first command)
+    writer->SendInitialMetadata();
 
     while (!sub->done) {
         std::unique_lock lock(sub->mutex);
@@ -80,7 +83,10 @@ grpc::Status CanStreamService::Send(grpc::ServerContext*,
     if (send_fn_) {
         const auto& raw = req->data();
         std::vector<uint8_t> data(raw.begin(), raw.end());
-        send_fn_(req->interface(), req->can_id(), data);
+        if (req->fd() && fd_send_fn_)
+            fd_send_fn_(req->interface(), req->can_id(), data);
+        else
+            send_fn_(req->interface(), req->can_id(), data);
         result->set_ok(true);
     } else {
         result->set_ok(false);

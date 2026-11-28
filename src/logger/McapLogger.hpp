@@ -36,10 +36,10 @@ public:
              std::optional<double> update_ratio_ms = std::nullopt) override;
 
     void log_scalar(const std::string& topic, double value) override;
-
-private:
     // Log a scalar at an explicit log time (ns since unix epoch).
     void log_scalar_at(const std::string& topic, double value, uint64_t log_time_ns);
+
+private:
 
     void maybe_flush(uint64_t now);
 

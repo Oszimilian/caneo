@@ -243,6 +243,11 @@ static PipelineSpec parse_pipeline(const YAML::Node& n) {
             s.format      = get_or<std::string>(e, "format", "mcap");
             s.address     = get_or<std::string>(e, "address", s.address);
             s.prefix      = get_or<std::string>(e, "prefix", "");
+            s.host        = get_or<std::string>(e, "host", s.host);
+            s.port        = get_or<int>(e, "port", s.port);
+            s.proto       = get_or<std::string>(e, "proto", "");
+            s.code        = get_or<std::string>(e, "code", "");
+            s.period_ms   = get_or<int>(e, "period_ms", 0);
             if (e["channels"] && e["channels"].IsSequence())
                 for (const auto& c : e["channels"]) s.channels.push_back(c.as<std::string>());
             p.nodes.push_back(std::move(s));
@@ -254,9 +259,36 @@ static PipelineSpec parse_pipeline(const YAML::Node& n) {
     return p;
 }
 
-static void emit_pipeline(YAML::Emitter& out, const PipelineSpec& p) {
+static void emit_graphs(YAML::Emitter& out, const char* key, const std::vector<GraphConfig>& graphs) {
+    out << YAML::Key << key << YAML::Value << YAML::BeginSeq;
+    for (const auto& g : graphs) {
+        out << YAML::BeginMap;
+        out << YAML::Key << "name"     << YAML::Value << g.name;
+        out << YAML::Key << "window_s" << YAML::Value << g.window_s;
+        out << YAML::Key << "auto_y"   << YAML::Value << g.auto_y;
+        out << YAML::Key << "signals"  << YAML::Value << YAML::BeginSeq;
+        for (const auto& s : g.signals) {
+            out << YAML::BeginMap;
+            if (!s.interface.empty())
+                out << YAML::Key << "interface" << YAML::Value << s.interface;
+            if (!s.msg.empty())
+                out << YAML::Key << "msg" << YAML::Value << s.msg;
+            out << YAML::Key << "signal" << YAML::Value << s.signal;
+            if (s.y_axis != 0)
+                out << YAML::Key << "y_axis" << YAML::Value << s.y_axis;
+            if (s.y_min) out << YAML::Key << "y_min" << YAML::Value << *s.y_min;
+            if (s.y_max) out << YAML::Key << "y_max" << YAML::Value << *s.y_max;
+            out << YAML::EndMap;
+        }
+        out << YAML::EndSeq;
+        out << YAML::EndMap;
+    }
+    out << YAML::EndSeq;
+}
+
+static void emit_pipeline(YAML::Emitter& out, const PipelineSpec& p, const char* key = "pipeline") {
     if (p.nodes.empty()) return;
-    out << YAML::Key << "pipeline" << YAML::Value << YAML::BeginMap;
+    out << YAML::Key << key << YAML::Value << YAML::BeginMap;
     out << YAML::Key << "nodes" << YAML::Value << YAML::BeginSeq;
     for (const auto& n : p.nodes) {
         out << YAML::BeginMap;
@@ -292,7 +324,12 @@ static void emit_pipeline(YAML::Emitter& out, const PipelineSpec& p) {
             out << YAML::Key << "dbc" << YAML::Value << n.dbc;
         } else if (n.type == "log") {
             out << YAML::Key << "format" << YAML::Value << n.format;
-        }
+        } else if (n.type == "udp_in" || n.type == "udp_out") {
+            out << YAML::Key << "host" << YAML::Value << n.host;
+            out << YAML::Key << "port" << YAML::Value << n.port;
+        } else if (n.type == "proto_decode" || n.type == "proto_encode") {
+            out << YAML::Key << "proto" << YAML::Value << n.proto;   // the message type is chosen in the flows
+        }   // process (= the live flows): no settings
         out << YAML::EndMap;
     }
     out << YAML::EndSeq;
@@ -353,6 +390,12 @@ static Config parse_config(const YAML::Node& root) {
             result.dbc_history.push_back(n.as<std::string>());
 
     result.pipeline = parse_pipeline(root["pipeline"]);
+    if (const auto& e = root["eth"]; e && e.IsMap()) {
+        result.eth.pipeline = parse_pipeline(e["pipeline"]);
+        if (e["graphs"]) result.eth.graphs = parse_graphs(e["graphs"]);
+        if (e["proto_history"] && e["proto_history"].IsSequence())
+            for (const auto& n : e["proto_history"]) result.eth.proto_history.push_back(n.as<std::string>());
+    }
 
     if (const auto& x = root["xcp"]; x && x.IsMap()) {
         auto& c   = result.xcp;
@@ -380,7 +423,7 @@ static Config parse_config(const YAML::Node& root) {
     }
 
     const auto& interfaces = root["interfaces"];
-    if (!interfaces && result.pipeline.nodes.empty())
+    if (!interfaces && result.pipeline.nodes.empty() && result.eth.pipeline.nodes.empty())   // an ETH-only config is fine
         throw std::runtime_error("Config: missing 'interfaces' key");
 
     if (interfaces) for (const auto& entry : interfaces) {
@@ -467,11 +510,12 @@ static void emit_flows(YAML::Emitter& out, const char* key, const std::vector<Fl
                 out << YAML::Key << "name" << YAML::Value << n.name;
                 out << YAML::Key << "x" << YAML::Value << n.x;
                 out << YAML::Key << "y" << YAML::Value << n.y;
-                if (n.type == "can_in" || n.type == "can_out") {
+                // udp_in / udp_out: ETH streams (interface eth/<block>, msg = protobuf message, signals = field paths)
+                if (n.type == "can_in" || n.type == "can_out" || n.type == "udp_in" || n.type == "udp_out") {
                     out << YAML::Key << "interface" << YAML::Value << n.interface;
                     out << YAML::Key << "msg"       << YAML::Value << n.msg;
                     out << YAML::Key << "signals"   << YAML::Value << YAML::Flow << n.signals;
-                    if (n.type == "can_out") {
+                    if (n.type == "can_out" || n.type == "udp_out") {
                         out << YAML::Key << "period_ms" << YAML::Value << n.period_ms;
                         if (!n.sig_values.empty())
                             out << YAML::Key << "sig_values" << YAML::Value << YAML::Flow << n.sig_values;
@@ -587,30 +631,7 @@ std::string config_to_yaml(const Config& config) {
 
     emit_pipeline(out, config.pipeline);
 
-    out << YAML::Key << "graphs" << YAML::Value << YAML::BeginSeq;
-    for (const auto& g : config.graphs) {
-        out << YAML::BeginMap;
-        out << YAML::Key << "name"     << YAML::Value << g.name;
-        out << YAML::Key << "window_s" << YAML::Value << g.window_s;
-        out << YAML::Key << "auto_y"   << YAML::Value << g.auto_y;
-        out << YAML::Key << "signals"  << YAML::Value << YAML::BeginSeq;
-        for (const auto& s : g.signals) {
-            out << YAML::BeginMap;
-            if (!s.interface.empty())
-                out << YAML::Key << "interface" << YAML::Value << s.interface;
-            if (!s.msg.empty())
-                out << YAML::Key << "msg" << YAML::Value << s.msg;
-            out << YAML::Key << "signal" << YAML::Value << s.signal;
-            if (s.y_axis != 0)
-                out << YAML::Key << "y_axis" << YAML::Value << s.y_axis;
-            if (s.y_min) out << YAML::Key << "y_min" << YAML::Value << *s.y_min;
-            if (s.y_max) out << YAML::Key << "y_max" << YAML::Value << *s.y_max;
-            out << YAML::EndMap;
-        }
-        out << YAML::EndSeq;
-        out << YAML::EndMap;
-    }
-    out << YAML::EndSeq;
+    emit_graphs(out, "graphs", config.graphs);
 
     if (!config.guards.empty()) {
         out << YAML::Key << "guards" << YAML::Value << YAML::BeginSeq;
@@ -667,6 +688,18 @@ std::string config_to_yaml(const Config& config) {
             out << YAML::EndSeq << YAML::EndMap;
         }
         out << YAML::EndSeq;
+    }
+
+    if (config.eth != EthConfig{}) {
+        out << YAML::Key << "eth" << YAML::Value << YAML::BeginMap;
+        emit_pipeline(out, config.eth.pipeline);
+        if (!config.eth.graphs.empty()) emit_graphs(out, "graphs", config.eth.graphs);
+        if (!config.eth.proto_history.empty()) {
+            out << YAML::Key << "proto_history" << YAML::Value << YAML::BeginSeq;
+            for (const auto& p : config.eth.proto_history) out << p;
+            out << YAML::EndSeq;
+        }
+        out << YAML::EndMap;
     }
 
     emit_flows(out, "flows", config.flows);

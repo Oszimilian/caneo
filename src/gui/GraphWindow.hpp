@@ -20,9 +20,10 @@ public:
     // msg_id of series whose message was not found in the DBC.
     static constexpr uint32_t    UNRESOLVED  = std::numeric_limits<uint32_t>::max();
 
-    GraphWindow();
+    // title: ImGui window name ("Graphs" in the CAN live view, "ETH Graphs" in the Ethernet one)
+    explicit GraphWindow(std::string title = "Graphs");
 
-    const char* title() const override { return "Graphs"; }
+    const char* title() const override { return title_.c_str(); }
 
     void update(const CanFrame& frame) override;
 
@@ -122,6 +123,7 @@ private:
     void reset_view(GraphTab& tab);
     void fit_all(GraphTab& tab);
 
+    std::string                            title_;
     std::vector<GraphTab>                  graphs_;
     mutable std::mutex                     mutex_;
     std::chrono::system_clock::time_point  start_;

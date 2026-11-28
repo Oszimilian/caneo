@@ -6,7 +6,8 @@
 #include <string>
 #include <vector>
 
-// Minimal ImGui file dialog (modal popup).
+// Minimal ImGui file dialog (modal popup). Every chosen file goes into the shared history (RecentFiles); the dialog
+// lists the recent files matching its filter on the left ("Recent", click = select, double click = open).
 //
 //   if (ImGui::Button("..."))
 //       browser.open("Select DBC", FileBrowser::Mode::Open, {".dbc"}, current_path);
@@ -40,7 +41,9 @@ private:
 
     void refresh();
     bool matches(const std::filesystem::path& p) const;
+    bool render_recent(bool& accept);   // left column; true if a recent file was picked
 
+    std::vector<std::filesystem::path> recent_;   // matching history entries (computed in open())
     std::string                title_;
     Mode                       mode_ = Mode::Open;
     std::vector<std::string>   extensions_;

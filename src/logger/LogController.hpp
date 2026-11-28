@@ -59,6 +59,8 @@ public:
              std::optional<double> update_ratio_ms = std::nullopt) override;
 
     void log_scalar(const std::string& topic, double value) override;
+    // Same with an explicit log time (unix ns), e.g. the receive time of an ETH message.
+    void log_scalar_at(const std::string& topic, double value, uint64_t log_time_ns);
 
 private:
     const AppConfig&  app_;

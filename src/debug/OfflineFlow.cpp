@@ -119,7 +119,7 @@ OfflineFlowResult run_offline_flow(const FlowSpec& spec, const LogDocument::Data
         const FlowNodeSpec& ns   = spec.nodes[i];
         const std::string   who  = std::format("block '{}': ", ns.name.empty() ? ns.type : ns.name);
 
-        if (ns.type == "can_in") {
+        if (ns.type == "can_in" || ns.type == "udp_in") {
             for (const auto& sig : ns.signals) {
                 node.samplers.push_back(sampler_for(ns.interface, ns.msg, sig));
                 if (!node.samplers.back().s)
@@ -199,7 +199,7 @@ OfflineFlowResult run_offline_flow(const FlowSpec& spec, const LogDocument::Data
                 node.in[p] = src < 0 ? 0.0 : nodes[static_cast<std::size_t>(src)]->out[static_cast<std::size_t>(sp)];
             }
 
-            if (ns.type == "can_in") {
+            if (ns.type == "can_in" || ns.type == "udp_in") {
                 for (std::size_t p = 0; p < node.out.size(); ++p) node.out[p] = node.samplers[p].at(t);
             } else if (ns.type == "generator") {
                 node.out[0] = generator_value(ns, t, rng);

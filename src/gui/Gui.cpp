@@ -1,6 +1,10 @@
 #include "Gui.hpp"
 
 #include "DebugView.hpp"
+#include "EthMessagesWindow.hpp"
+#include "EthPipelineWindow.hpp"
+#include "eth/EthRuntime.hpp"
+#include "ProtoEditor.hpp"
 #include "GraphWindow.hpp"
 #include "FlowEditorWindow.hpp"
 #include "PipelineWindow.hpp"
@@ -74,6 +78,19 @@ Gui::Gui(const std::vector<InterfaceConfig>& iface_configs, AppState& state)
     settings->set_pipeline(pipeline_.get());
     settings_window_ = settings.get();
     windows_.push_back(std::move(settings));
+
+    // Ethernet: own message list + graphs; the flow windows are shared with the CAN live view
+    auto eth_graphs   = std::make_unique<GraphWindow>("ETH Graphs");
+    eth_graph_window_ = eth_graphs.get();
+    state_.set_eth_graph_window(eth_graph_window_);
+    eth_windows_.push_back(std::make_unique<EthMessagesWindow>(state_, *eth_graph_window_));
+    eth_windows_.push_back(std::move(eth_graphs));
+    proto_editor_ = std::make_unique<ProtoEditor>(state_);
+    eth_settings_ = std::make_unique<EthPipelineWindow>(state_);
+    eth_settings_->set_open_proto([this](const std::string& path) {
+        eth_mode_ = EthMode::Proto;
+        proto_editor_->open_path(path);
+    });
 }
 
 Gui::~Gui() = default;
@@ -102,6 +119,11 @@ ModelWindow* Gui::add_model_window()
     return ptr;
 }
 
+void Gui::update_eth(const CanFrame& frame)
+{
+    eth_graph_window_->update(frame);
+}
+
 void Gui::update(const CanFrame& frame)
 {
     for (auto& w : windows_)
@@ -128,6 +150,8 @@ void Gui::build_default_layout(ImGuiID dockspace_id)
     ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.40f, &left_bottom, &left);
 
     ImGui::DockBuilderDockWindow("Trace", left);
+    ImGui::DockBuilderDockWindow("ETH Messages", left);
+    ImGui::DockBuilderDockWindow("ETH Graphs", right);
     ImGui::DockBuilderDockWindow("Send", left_bottom);
     ImGui::DockBuilderDockWindow("Flows", left_bottom);
     ImGui::DockBuilderDockWindow("Model", left_bottom);
@@ -161,8 +185,10 @@ void Gui::render_menu_bar()
         if (ImGui::MenuItem("Save config as..."))
             settings_window_->open_save_as_dialog();
         ImGui::Separator();
-        if (ImGui::MenuItem("Settings..."))
-            mode_ = Mode::Settings;
+        if (ImGui::MenuItem("Settings...")) {
+            domain_ = Domain::Can;
+            mode_   = Mode::Settings;
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("Save & restart"))
             if (state_.save())
@@ -174,9 +200,34 @@ void Gui::render_menu_bar()
         ImGui::EndMenu();
     }
 
-    const bool live = mode_ == Mode::Live;
+    const bool can     = domain_ == Domain::Can;
+    const bool eth_live = !can && eth_mode_ == EthMode::Live;
+    const bool live    = can && mode_ == Mode::Live;
 
-    if (mode_ == Mode::Debug && ImGui::BeginMenu("Debug")) {
+    if (!can && eth_mode_ == EthMode::Proto && ImGui::BeginMenu("PROTO")) {
+        if (ImGui::MenuItem("Open..."))
+            proto_editor_->open_file_dialog();
+        if (ImGui::BeginMenu("History")) {
+            proto_editor_->render_history_items();
+            ImGui::EndMenu();
+        }
+        ImGui::EndMenu();
+    }
+
+    if (eth_live && ImGui::BeginMenu("View")) {
+        for (auto& w : eth_windows_)
+            ImGui::MenuItem(w->title(), nullptr, &w->visible);
+        ImGui::MenuItem(flows_list_->title(), nullptr, &flows_list_->visible);
+        ImGui::MenuItem(flow_window_->title(), nullptr, &flow_window_->visible);
+        ImGui::Separator();
+        if (ImGui::MenuItem("Reset layout")) {
+            reset_layout_ = true;
+            for (auto& w : eth_windows_) w->visible = true;
+        }
+        ImGui::EndMenu();
+    }
+
+    if (can && mode_ == Mode::Debug && ImGui::BeginMenu("Debug")) {
         if (ImGui::MenuItem("Open log..."))
             debug_view_->open_file_dialog();
         if (ImGui::BeginMenu("History")) {
@@ -186,7 +237,7 @@ void Gui::render_menu_bar()
         ImGui::EndMenu();
     }
 
-    if (mode_ == Mode::Dbc && ImGui::BeginMenu("DBC")) {
+    if (can && mode_ == Mode::Dbc && ImGui::BeginMenu("DBC")) {
         if (ImGui::MenuItem("Import..."))
             dbc_editor_->open_file_dialog();
         if (ImGui::BeginMenu("History")) {
@@ -196,7 +247,7 @@ void Gui::render_menu_bar()
         ImGui::EndMenu();
     }
 
-    if (mode_ == Mode::Xcp && ImGui::BeginMenu("XCP")) {
+    if (can && mode_ == Mode::Xcp && ImGui::BeginMenu("XCP")) {
         xcp_view_->render_menu_items();
         ImGui::EndMenu();
     }
@@ -214,7 +265,7 @@ void Gui::render_menu_bar()
         ImGui::EndMenu();
     }
 
-    if (live && ImGui::BeginMenu("Flows")) {
+    if ((live || eth_live) && ImGui::BeginMenu("Flows")) {
         if (ImGui::MenuItem("New flow")) {
             flow_window_->start_new_flow();
             flow_window_->visible = true;
@@ -227,9 +278,10 @@ void Gui::render_menu_bar()
         ImGui::EndMenu();
     }
 
-    render_mode_toggle();
+    render_domain_toggle();
     render_status();
     ImGui::EndMainMenuBar();
+    render_mode_bar();
 
     render_log_dialog();   // popups must not live inside the menu bar
 }
@@ -325,9 +377,89 @@ void Gui::render_log_dialog()
     ImGui::EndPopup();
 }
 
+void Gui::render_domain_toggle()
+{
+    // CAN | ETH, centred in the main menu bar
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float       bw    = ImGui::GetFontSize() * 4.5f;
+    const float       total = bw * 2 + style.ItemSpacing.x;
+    ImGui::SetCursorPosX((ImGui::GetWindowWidth() - total) * 0.5f);
+    const auto segment = [&](const char* label, Domain d, const char* tip) {
+        const bool active = domain_ == d;
+        ImGui::PushStyleColor(ImGuiCol_Button, active ? style.Colors[ImGuiCol_ButtonActive] : ImVec4(0, 0, 0, 0));
+        if (ImGui::Button(label, ImVec2(bw, 0)))
+            domain_ = d;
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tip);
+    };
+    segment("CAN", Domain::Can, "CAN bus: live trace, logs, DBC, XCP, channels");
+    ImGui::SameLine();
+    segment("ETH", Domain::Eth, "Ethernet: UDP messages encoded with protobuf - live view, .proto files, pipeline");
+}
+
+void Gui::render_mode_bar()
+{
+    // second row below the main menu bar, with the modes of the selected domain
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar;
+    const float height = ImGui::GetFrameHeight();
+    if (ImGui::BeginViewportSideBar("##mode_bar", vp, ImGuiDir_Up, height, flags)) {
+        if (ImGui::BeginMenuBar()) {
+            if (domain_ == Domain::Can) render_mode_toggle();
+            else                        render_eth_mode_toggle();
+            ImGui::EndMenuBar();
+        }
+    }
+    ImGui::End();
+}
+
+void Gui::render_eth_mode_toggle()
+{
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float       bw    = ImGui::GetFontSize() * 4.5f;
+    const float       total = bw * 3 + style.ItemSpacing.x * 2;
+    ImGui::SetCursorPosX((ImGui::GetWindowWidth() - total) * 0.5f);
+    const auto segment = [&](const char* label, EthMode m, const char* tip) {
+        const bool active = eth_mode_ == m;
+        ImGui::PushStyleColor(ImGuiCol_Button, active ? style.Colors[ImGuiCol_ButtonActive] : ImVec4(0, 0, 0, 0));
+        if (ImGui::Button(label, ImVec2(bw, 0)))
+            eth_mode_ = m;
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tip);
+    };
+    segment("Live##eth", EthMode::Live, "Received / sent protobuf messages, graphs, flows");
+    ImGui::SameLine();
+    segment("PROTO", EthMode::Proto, "Create and edit .proto files: messages, fields, enums");
+    ImGui::SameLine();
+    segment("Settings##eth", EthMode::Settings, "UDP inputs / outputs, protobuf decode / encode, which flows run");
+}
+
+void Gui::render_eth_live()
+{
+    const ImGuiID dockspace_id = ImGui::DockSpaceOverViewport(ImGui::GetMainViewport());
+    if (reset_layout_) {
+        build_default_layout(dockspace_id);
+        reset_layout_ = false;
+    }
+    // first time in the ETH view with a layout from before: dock next to Trace / Graphs
+    for (auto& w : eth_windows_) {
+        if (!w->visible) continue;
+        if (!ImGui::FindWindowSettingsByID(ImHashStr(w->title()))) {
+            const char* buddy = w.get() == eth_windows_.front().get() ? "Trace" : "Graphs";
+            if (const auto* bs = ImGui::FindWindowSettingsByID(ImHashStr(buddy)); bs && bs->DockId)
+                ImGui::SetNextWindowDockID(bs->DockId, ImGuiCond_FirstUseEver);
+        }
+        w->render();
+    }
+    if (flows_list_->visible) flows_list_->render();
+    if (flow_window_->visible) flow_window_->render();
+}
+
 void Gui::render_mode_toggle()
 {
-    // Two-segment switch centred in the menu bar.
+    // segments of the CAN modes, centred in the second row
     const ImGuiStyle& style = ImGui::GetStyle();
     const float       bw    = ImGui::GetFontSize() * 4.5f;
     const float       total = bw * 5 + style.ItemSpacing.x * 4;
@@ -360,10 +492,30 @@ void Gui::set_channel_control(std::function<ChannelResult(bool)> start, std::fun
     channel_stop_  = std::move(stop);
 }
 
+// Start also starts the ETH pipeline (render thread); a config with only ETH blocks counts as running.
+void Gui::start_eth(ChannelResult& res)
+{
+    auto* rt = state_.eth_runtime();
+    const auto& spec = state_.config().eth.pipeline;
+    if (!rt || spec.nodes.empty()) return;
+    const auto problems = rt->configure(spec);
+    std::string msg = problems.empty() ? "ETH pipeline started" : "ETH pipeline started with problems:";
+    for (const auto& p : problems) msg += "\n  " + p;
+    const bool can_none = state_.running().interfaces.empty();
+    res.message = can_none ? msg : res.message + "\n" + msg;
+    res.running = true;
+}
+
+void Gui::stop_eth()
+{
+    if (auto* rt = state_.eth_runtime(); rt && rt->running()) rt->stop();
+}
+
 Gui::ChannelResult Gui::start_channels_now(bool graphical)
 {
     if (!channel_start_) return {};
-    const ChannelResult res = channel_start_(graphical);
+    ChannelResult res = channel_start_(graphical);
+    start_eth(res);
     channels_running_ = res.running;
     return res;
 }
@@ -375,6 +527,7 @@ void Gui::render_channel_button()
 
     if (starter_.joinable() && !channels_starting_) {   // the start thread finished
         starter_.join();
+        start_eth(start_result_);
         channels_running_ = start_result_.running;
         state_.set_status(start_result_.message, !start_result_.running || start_result_.message.find('\n') != std::string::npos);
     }
@@ -389,12 +542,13 @@ void Gui::render_channel_button()
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.2f, 0.15f, 1.0f));
         if (ImGui::SmallButton("Stop")) {
             channel_stop_();
+            stop_eth();
             channels_running_ = false;
             state_.set_status("Channels stopped");
         }
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Closes all CAN channels");
+            ImGui::SetTooltip("Closes all CAN channels and stops the ETH pipeline");
         render_reset_button();
     } else {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.55f, 0.2f, 1.0f));
@@ -407,7 +561,8 @@ void Gui::render_channel_button()
         }
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Sets up the CAN interfaces (asks for the password once, only if needed) and opens the channels");
+            ImGui::SetTooltip("Sets up the CAN interfaces (asks for the password once, only if needed), opens the channels\n"
+                              "and starts the ETH pipeline (UDP)");
     }
     ImGui::SameLine();
     ImGui::TextDisabled("|");
@@ -674,7 +829,22 @@ void Gui::run()
         render_menu_bar();   // before the dockspace so it reserves its space
         render_welcome();
 
-        if (mode_ == Mode::Debug) {
+        // leaving ETH > Settings applies unapplied pipeline changes, so the live view / flows see them
+        const bool eth_settings = domain_ == Domain::Eth && eth_mode_ == EthMode::Settings;
+        if (in_eth_settings_ && !eth_settings) {
+            if (const auto* rt = state_.eth_runtime(); rt && rt->running()) {
+                auto strip = [](PipelineSpec s) { for (auto& n : s.nodes) n.x = n.y = 0.0f; return s; };
+                if (strip(rt->applied()) != strip(state_.config().eth.pipeline)) state_.apply_eth();
+            }
+        }
+        in_eth_settings_ = eth_settings;
+        flow_window_->set_eth(domain_ == Domain::Eth);
+
+        if (domain_ == Domain::Eth) {
+            if (eth_mode_ == EthMode::Proto)         proto_editor_->render();
+            else if (eth_mode_ == EthMode::Settings) eth_settings_->render_full();
+            else                                     render_eth_live();
+        } else if (mode_ == Mode::Debug) {
             debug_view_->render();
         } else if (mode_ == Mode::Dbc) {
             dbc_editor_->render();

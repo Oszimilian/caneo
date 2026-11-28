@@ -81,6 +81,10 @@ class Flow {
 public:
     using OutputFn = std::function<void(const std::string& flow, const std::string& scope, double value)>;
     using ModelFn  = std::function<std::shared_ptr<const SendModel>(const std::string& interface)>;
+    // udp_out block: send a protobuf message of an ETH encode block (stream name) with these field values; returns an
+    // error text (EthRuntime::send)
+    using EthSendFn = std::function<std::string(const std::string& stream, const std::string& message,
+                                                const std::vector<std::pair<std::string, double>>& fields)>;
 
     Flow(boost::asio::io_context& io, FlowSpec spec, const SignalStore* store, SendFn send_fn,
          OutputFn out_fn, const ModelFn& models);
@@ -98,6 +102,8 @@ public:
     void trigger(int node_id);
     // slider: new value; button: one pulse (asio thread)
     void set_control(int node_id, double value);
+
+    void set_eth_send(EthSendFn fn) { eth_send_ = std::move(fn); }
 
     void start();   // asio thread
     void stop();    // asio thread
@@ -121,6 +127,7 @@ private:
     const SignalStore*             store_;
     SendFn                         send_fn_;
     OutputFn                       out_fn_;
+    EthSendFn                      eth_send_;
     std::shared_ptr<FlowState>     state_ = std::make_shared<FlowState>();
     bool                           loaded_  = false;
     bool                           running_ = false;

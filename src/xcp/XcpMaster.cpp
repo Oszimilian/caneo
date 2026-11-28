@@ -415,7 +415,9 @@ void XcpMaster::do_connect()
 {
     if (transport_) do_disconnect(true);
     set_state(State::Connecting, "connecting...");
-    transport_ = std::make_unique<XcpCanTransport>(target_.interface, target_.tx_id, target_.rx_id, target_.fd, target_.pad);
+    transport_ = transport_factory_
+                     ? transport_factory_(target_)
+                     : std::make_unique<XcpCanTransport>(target_.interface, target_.tx_id, target_.rx_id, target_.fd, target_.pad);
     t0_ = rate_t_ = std::chrono::steady_clock::now();
     next_poll_   = t0_;
     ts_anchored_ = false;

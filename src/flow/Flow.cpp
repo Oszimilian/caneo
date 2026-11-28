@@ -52,7 +52,7 @@ end
 
 int flow_in_ports(const FlowNodeSpec& n)
 {
-    if (n.type == "can_out") return static_cast<int>(n.signals.size());
+    if (n.type == "can_out" || n.type == "udp_out") return static_cast<int>(n.signals.size());
     if (n.type == "lua") return std::max<int>(1, static_cast<int>(n.inputs.size()));
     if (n.type == "scope" || n.type == "diff" || n.type == "movavg" || n.type == "fft" ||
         n.type == "gain" || n.type == "integrator" || n.type == "sin" || n.type == "cos") return 1;
@@ -64,7 +64,7 @@ int flow_in_ports(const FlowNodeSpec& n)
 
 int flow_out_ports(const FlowNodeSpec& n)
 {
-    if (n.type == "can_in") return static_cast<int>(n.signals.size());
+    if (n.type == "can_in" || n.type == "udp_in") return static_cast<int>(n.signals.size());   // udp_in: ETH stream fields
     if (n.type == "lua") return std::max<int>(1, static_cast<int>(n.signals.size()));
     if (n.type == "generator" || n.type == "const" || n.type == "add" || n.type == "mul" || n.type == "diff" ||
         n.type == "compare" || n.type == "movavg" || n.type == "gain" || n.type == "integrator" || n.type == "sin" || n.type == "cos" || n.type == "slider" || n.type == "button" || n.type == "switch")
@@ -250,6 +250,7 @@ struct Flow::Node {
     bool                             has_consts = false;
     bool                             sent_once  = false;
     bool                             force      = false;   // send now (trigger)
+    std::string                      last_error;           // udp_out: last send error (logged once)
 
     // slider / button
     double                           control = 0.0;
@@ -335,7 +336,12 @@ bool Flow::build(const ModelFn& models)
         const FlowNodeSpec& ns   = spec_.nodes[i];
         const std::string   who  = std::format("block '{}': ", ns.name.empty() ? ns.type : ns.name);
 
-        if (ns.type == "can_out") {
+        if (ns.type == "udp_out") {
+            if (ns.interface.size() <= 4 || !ns.interface.starts_with("eth/") || ns.msg.empty())
+                return err(who + "choose a protobuf message");
+            node.values.assign(ns.signals.size(), 0.0);   // field values; unconnected inputs use their constant
+            for (std::size_t p = 0; p < ns.sig_values.size() && p < node.values.size(); ++p) node.values[p] = ns.sig_values[p];
+        } else if (ns.type == "can_out") {
             node.model = models ? models(ns.interface) : nullptr;
             if (!node.model)
                 return err(who + std::format("no DBC for interface '{}'", ns.interface));
@@ -424,7 +430,8 @@ bool Flow::build(const ModelFn& models)
 void Flow::trigger(int node_id)
 {
     for (std::size_t i = 0; i < spec_.nodes.size(); ++i)
-        if (spec_.nodes[i].id == node_id && spec_.nodes[i].type == "can_out") nodes_[i]->force = true;
+        if (spec_.nodes[i].id == node_id && (spec_.nodes[i].type == "can_out" || spec_.nodes[i].type == "udp_out"))
+            nodes_[i]->force = true;
 }
 
 void Flow::set_control(int node_id, double value)
@@ -494,7 +501,7 @@ void Flow::tick()
         for (std::size_t p = 0; p < node.in.size(); ++p)
             node.in[p] = input(i, p);
 
-        if (ns.type == "can_in") {
+        if (ns.type == "can_in" || ns.type == "udp_in") {
             for (std::size_t p = 0; p < node.out.size(); ++p)
                 node.out[p] = store_ ? store_->get(ns.interface, ns.msg, ns.signals[p]).value_or(0.0) : 0.0;
         } else if (ns.type == "generator") {
@@ -531,6 +538,24 @@ void Flow::tick()
             math_block_step(ns, node.math, node.in, node.out, spec_.step_ms * 1e-3);
         } else if (ns.type == "scope") {
             if (out_fn_) out_fn_(spec_.name, ns.name, node.in[0]);
+        } else if (ns.type == "udp_out") {
+            for (std::size_t p = 0; p < node.in.size(); ++p)
+                if (node.sources[p].first >= 0) node.values[p] = node.in[p];
+            const bool once = ns.period_ms <= 0;   // 0 = once when the flow starts
+            bool       due  = once ? !node.sent_once : now - node.last_sent >= std::chrono::milliseconds(ns.period_ms);
+            if (node.force) due = true;
+            if (due && eth_send_) {
+                node.force     = false;
+                node.sent_once = true;
+                node.last_sent = now;
+                std::vector<std::pair<std::string, double>> fields;
+                for (std::size_t p = 0; p < ns.signals.size(); ++p) fields.emplace_back(ns.signals[p], node.values[p]);
+                const std::string e = eth_send_(ns.interface.substr(4), ns.msg, fields);
+                if (e != node.last_error) {   // log changes only, not every step
+                    if (!e.empty()) state_->log.append(std::format("{}: {}", ns.name, e));
+                    node.last_error = e;
+                }
+            }
         } else if (ns.type == "can_out") {
             bool any = node.has_consts;
             for (std::size_t p = 0; p < node.in.size(); ++p) {

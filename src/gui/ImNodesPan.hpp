@@ -16,6 +16,7 @@
 //   ImNodes::BeginNodeEditor(); zoom.inside(); ...nodes...; ImNodes::EndNodeEditor();
 //   zoom.end();
 //   const bool add_click = zoom.navigate(hovered, origin);   // right click on empty canvas
+//   if (zoom.want_fit(hovered)) zoom.fit(node_ids, canvas);  // Space / "Fit" button: whole diagram in view
 struct ImNodesZoom {
     float zoom = 1.0f;
     bool  changed = false;   // zoom changed this frame: re-push the node positions
@@ -120,7 +121,48 @@ struct ImNodesZoom {
         ImGui::SameLine();
         if (ImGui::SmallButton("100%")) zoom_around(1.0f, pivot);
         ImGui::SameLine();
+        if (ImGui::SmallButton("Fit")) fit_pending_ = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show the whole diagram (Space)");
+        ImGui::SameLine();
         ImGui::TextDisabled("%.0f%%", zoom * 100.0f);
+    }
+
+    // Space (like Simulink) while the editor is hovered / focused, or the toolbar's "Fit" button. After
+    // EndNodeEditor(), in the editor's window.
+    bool want_fit(bool editor_hovered)
+    {
+        const bool focused = editor_hovered || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        const bool space   = focused && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() &&
+                           ImGui::IsKeyPressed(ImGuiKey_Space, false);
+        const bool f = fit_pending_ || space;
+        fit_pending_ = false;
+        return f;
+    }
+
+    // Zoom + pan so that all nodes fit into `canvas` (size of the editor area). After EndNodeEditor().
+    template <class Ids>
+    void fit(const Ids& ids, ImVec2 canvas)
+    {
+        float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+        for (const int id : ids) {   // unscaled grid coordinates
+            const ImVec2 p = ImNodes::GetNodeGridSpacePos(id);
+            const ImVec2 d = ImNodes::GetNodeDimensions(id);
+            x0 = std::min(x0, p.x / zoom);
+            y0 = std::min(y0, p.y / zoom);
+            x1 = std::max(x1, (p.x + d.x) / zoom);
+            y1 = std::max(y1, (p.y + d.y) / zoom);
+        }
+        float z = 1.0f;
+        if (x0 > x1) {   // no nodes
+            x0 = y0 = x1 = y1 = 0.0f;
+        } else {
+            const float m = ImGui::GetFontSize() * 2.0f;   // margin
+            z = std::min((canvas.x - 2.0f * m) / std::max(x1 - x0, 1.0f), (canvas.y - 2.0f * m) / std::max(y1 - y0, 1.0f));
+            z = std::clamp(z, 0.25f, 1.5f);
+        }
+        if (z != zoom) changed = true;
+        zoom = z;
+        ImNodes::EditorContextResetPanning(ImVec2(canvas.x * 0.5f - (x0 + x1) * 0.5f * z, canvas.y * 0.5f - (y0 + y1) * 0.5f * z));
     }
 
 private:
@@ -145,6 +187,7 @@ private:
     ImNodesStyle base_{};
     bool         have_base_ = false;
     bool         right_pan_ = false;
+    bool         fit_pending_ = false;
     float        changed_prev_ = 1.0f;
 };
 

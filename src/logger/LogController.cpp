@@ -133,3 +133,8 @@ void LogController::log_scalar(const std::string& topic, double value) {
     std::lock_guard lock(mutex_);
     if (logger_) logger_->log_scalar(topic, value);
 }
+
+void LogController::log_scalar_at(const std::string& topic, double value, uint64_t log_time_ns) {
+    std::lock_guard lock(mutex_);
+    if (logger_) logger_->log_scalar_at(topic, value, log_time_ns);
+}

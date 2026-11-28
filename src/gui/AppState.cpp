@@ -6,6 +6,8 @@
 
 #include "GraphPreset.hpp"
 #include "GraphWindow.hpp"
+#include "eth/EthRuntime.hpp"
+#include "eth/ProtoSchema.hpp"
 
 #include <format>
 
@@ -13,6 +15,25 @@ AppState::AppState(Config config, std::string path, ModelCache& models, FlowEngi
     : config_(config), running_(std::move(config)), path_(std::move(path))
     , models_(models), flows_(flows)
 {}
+
+ProtoCache& AppState::protos()
+{
+    if (!protos_) protos_ = std::make_shared<ProtoCache>();
+    return *protos_;
+}
+
+void AppState::apply_eth()
+{
+    if (!eth_runtime_ || !eth_runtime_->running()) return;   // the pipeline is started with Start in the menu bar
+    const auto problems = eth_runtime_->configure(config_.eth.pipeline);
+    if (problems.empty()) {
+        if (!config_.eth.pipeline.nodes.empty()) set_status("ETH pipeline started");
+        return;
+    }
+    std::string msg = "ETH pipeline:";
+    for (const auto& p : problems) msg += "\n  " + p;
+    set_status(msg, true);
+}
 
 void AppState::set_status(std::string msg, bool error)
 {
@@ -29,6 +50,8 @@ Config AppState::collect() const
     // Actions and guards are flows now.
     if (graph_window_)
         out.graphs = graph_window_->export_config();
+    if (eth_graph_window_)
+        out.eth.graphs = eth_graph_window_->export_config();
 
     out.guards.clear();
 
@@ -109,6 +132,12 @@ bool AppState::load(const std::string& path)
         apply_graph_config(config_, *graph_window_,
                            [this](const std::string& iface) { return models_.model_for(iface); });
     }
+
+    if (eth_graph_window_) {
+        eth_graph_window_->clear();
+        apply_plain_graphs(config_.eth.graphs, *eth_graph_window_);
+    }
+    apply_eth();
 
     saved_yaml_.clear();   // actions/graphs are created asynchronously; first autosave compares fresh
     if (!converted.empty())

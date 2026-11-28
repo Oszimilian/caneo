@@ -20,7 +20,7 @@
 #include <variant>
 #include <vector>
 
-class XcpCanTransport;
+class XcpTransport;
 
 // One variable as the master reads / writes it.
 struct XcpVar {
@@ -80,6 +80,9 @@ public:
     XcpMaster& operator=(const XcpMaster&) = delete;
 
     void set_sample_fn(SampleFn fn);   // before connect(); read by the worker without a lock
+    // Creates the transport on connect (default: XcpCanTransport on target.interface). Before connect().
+    using TransportFactory = std::function<std::unique_ptr<XcpTransport>(const XcpTargetConfig&)>;
+    void set_transport_factory(TransportFactory f) { transport_factory_ = std::move(f); }
 
     void connect();
     void disconnect();
@@ -153,7 +156,8 @@ private:
 
     XcpTargetConfig                  target_;
     SampleFn                         sample_fn_;
-    std::unique_ptr<XcpCanTransport> transport_;
+    std::unique_ptr<XcpTransport>    transport_;
+    TransportFactory                 transport_factory_;
 
     mutable std::mutex      mutex_;          // state_, status_, info_, events_, messages_, queue_
     std::condition_variable cv_;

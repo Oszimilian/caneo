@@ -24,6 +24,7 @@ public:
 
     void set_output_fn(Flow::OutputFn fn) { output_fn_ = std::move(fn); }
     void set_model_fn(Flow::ModelFn fn)   { model_fn_ = std::move(fn); }
+    void set_eth_send_fn(Flow::EthSendFn fn) { eth_send_fn_ = std::move(fn); }   // udp_out blocks (set before adding flows)
     void set_notify(std::function<void()> fn) { notify_ = std::move(fn); }
 
     void add(const FlowSpec& spec);
@@ -48,6 +49,7 @@ private:
     SendFn                   send_fn_;
     Flow::OutputFn           output_fn_;
     Flow::ModelFn            model_fn_;
+    Flow::EthSendFn          eth_send_fn_;
     std::function<void()>    notify_;
 
     std::vector<std::unique_ptr<Flow>> flows_;   // asio thread only

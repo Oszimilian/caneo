@@ -1,5 +1,7 @@
 #include "FileBrowser.hpp"
 
+#include "config/RecentFiles.hpp"
+
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -30,6 +32,14 @@ void FileBrowser::open(std::string title, Mode mode, std::vector<std::string> ex
         p = fs::current_path(ec);
     dir_ = p.lexically_normal();
     refresh();
+
+    // history: files of this kind, newest first
+    recent_.clear();
+    for (const auto& r : recent_files()) {
+        const fs::path rp(r);
+        if (matches(rp)) recent_.push_back(rp);
+        if (recent_.size() >= 30) break;
+    }
 
     visible_   = true;
     open_next_ = true;
@@ -81,6 +91,37 @@ void FileBrowser::refresh()
     });
 }
 
+bool FileBrowser::render_recent(bool& accept)
+{
+    bool picked = false;
+    ImGui::TextDisabled("Recent");
+    for (std::size_t i = 0; i < recent_.size(); ++i) {
+        const auto& r        = recent_[i];
+        const bool  selected = r.parent_path() == dir_ && r.filename().string() == file_name_;
+        ImGui::PushID(static_cast<int>(i));
+        if (ImGui::Selectable(r.filename().string().c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick)) {
+            dir_ = r.parent_path();
+            refresh();
+            file_name_ = r.filename().string();
+            picked     = true;
+            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) accept = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", r.string().c_str());
+        if (ImGui::BeginPopupContextItem()) {
+            if (ImGui::MenuItem("Remove from history")) {
+                forget_file(r.string());
+                recent_.erase(recent_.begin() + static_cast<std::ptrdiff_t>(i));
+                ImGui::EndPopup();
+                ImGui::PopID();
+                break;
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::PopID();
+    }
+    return picked;
+}
+
 std::optional<fs::path> FileBrowser::render()
 {
     if (!visible_)
@@ -129,9 +170,15 @@ std::optional<fs::path> FileBrowser::render()
         }
     }
 
-    // ── listing ──
+    // ── recent files | listing ──
     const float footer = ImGui::GetFrameHeightWithSpacing() * 2.6f;
     bool        accept = false;
+    if (!recent_.empty()) {
+        ImGui::BeginChild("##recent", ImVec2(em * 14, -footer), ImGuiChildFlags_Border);
+        render_recent(accept);
+        ImGui::EndChild();
+        ImGui::SameLine();
+    }
     if (ImGui::BeginChild("##entries", ImVec2(0, -footer), ImGuiChildFlags_Border)) {
         std::optional<fs::path> enter_dir;
         for (const auto& e : entries_) {
@@ -204,6 +251,7 @@ std::optional<fs::path> FileBrowser::render()
             error_ = chosen.filename().string() + " exists - press Save again to overwrite";
             confirm_overwrite_ = true;
         } else {
+            remember_file(chosen.string());
             // Prefer paths relative to the working directory: configs stay portable.
             const fs::path rel = chosen.lexically_relative(fs::current_path(ec));
             result   = (!rel.empty() && !rel.string().starts_with("..")) ? rel : chosen;

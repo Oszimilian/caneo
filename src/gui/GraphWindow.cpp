@@ -36,8 +36,8 @@ size_t GraphWindow::RingBuffer::lower_bound(double t) const
 
 // ─── data input ─────────────────────────────────────────────────────────────
 
-GraphWindow::GraphWindow()
-    : start_(std::chrono::system_clock::now())
+GraphWindow::GraphWindow(std::string title)
+    : title_(std::move(title)), start_(std::chrono::system_clock::now())
 {}
 
 void GraphWindow::update(const CanFrame& frame)
@@ -50,6 +50,9 @@ void GraphWindow::update(const CanFrame& frame)
         for (auto& s : tab.series) {
             if (s.interface != frame.header().interface ||
                 s.msg_id    != frame.header().id)
+                continue;
+            // ETH streams carry several message types (all with id 0): the type has to match too
+            if (s.interface.starts_with("eth/") && s.msg_name != frame.msg_name())
                 continue;
             for (const auto& sig : frame.decoded()) {
                 if (sig.name == s.signal_name) {

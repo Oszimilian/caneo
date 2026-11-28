@@ -1,4 +1,5 @@
 #include "XcpView.hpp"
+#include "xcp/XcpGrpcTransport.hpp"
 
 #include "AppState.hpp"
 
@@ -215,7 +216,7 @@ void XcpView::connect()
 {
     const auto* t = target();
     if (!t) return;
-    if (!interface_up(t->interface)) {
+    if (t->grpc.empty() && !interface_up(t->interface)) {
         log_.push_back(std::format("{} is down - press Start in the menu bar first", t->interface));
         return;
     }
@@ -228,6 +229,10 @@ void XcpView::connect()
     }
     master_ = std::make_unique<XcpMaster>(*t);
     master_->set_sample_fn([this](const std::string& n, double time, double v) { on_sample(n, time, v); });
+    if (!t->grpc.empty())   // channel of a caneo gRPC server (e.g. the Raspberry Pi)
+        master_->set_transport_factory([](const XcpTargetConfig& c) -> std::unique_ptr<XcpTransport> {
+            return std::make_unique<XcpGrpcTransport>(c.interface, c.grpc, c.remote, c.tx_id, c.rx_id, c.fd, c.pad);
+        });
     master_->connect();
     push_measurements();
     live_ = true;

@@ -1,0 +1,35 @@
+// test messages of caneo_eth_test (and an example for the ETH mode)
+syntax = "proto3";
+
+package caneo.test;
+
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  MODE_AUTO = 1;
+  MODE_MANUAL = 2;
+}
+
+message Wheel {
+  double speed = 1;
+  bool slip = 2;
+}
+
+message Pose {
+  double x = 1;
+  double y = 2;
+  float yaw = 3;
+  Mode mode = 4;
+  repeated Wheel wheels = 5;
+  map<string, double> gains = 6;
+  string label = 7;
+  optional int32 seq = 8;
+  oneof source {
+    int32 camera = 9;
+    int32 lidar = 10;
+  }
+}
+
+message Command {
+  double x = 1;
+  Mode mode = 2;
+}

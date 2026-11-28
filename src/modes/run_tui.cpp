@@ -67,6 +67,9 @@ void run_tui(const AppConfig& app) {
     if (app.grpc_server) {
         grpc_server = std::make_unique<CanStreamServer>(app.grpc_port);
         grpc_server->set_send_fn(send_fn);
+        grpc_server->set_fd_send_fn([&socket_map](const std::string& iface, uint64_t id, const std::vector<uint8_t>& data) {
+            if (auto it = socket_map.find(iface); it != socket_map.end()) it->second->send(id, data, true);
+        });
         grpc_server->set_interfaces(app.config.interfaces);
     }
 

@@ -595,8 +595,9 @@ void PipelineWindow::render_contents()
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     zoom_.toolbar(ImVec2(avail.x * 0.5f, avail.y * 0.5f));
     ImGui::SameLine();
-    ImGui::TextDisabled("wheel = zoom, right-drag = pan");
+    ImGui::TextDisabled("wheel = zoom, right-drag = pan, Space = fit");
     const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImVec2 canvas = ImGui::GetContentRegionAvail();
     zoom_.begin();
     ImNodes::BeginNodeEditor();
     zoom_.inside();
@@ -625,6 +626,11 @@ void PipelineWindow::render_contents()
         add_x_ = (mp.x - origin.x - pan.x) / zoom_.zoom;
         add_y_ = (mp.y - origin.y - pan.y) / zoom_.zoom;
         open_add_popup_ = true;
+    }
+    if (zoom_.want_fit(hovered)) {
+        std::vector<int> ids;
+        for (const auto& n : p.nodes) ids.push_back(n.id);
+        zoom_.fit(ids, canvas);
     }
     if (zoom_.changed) positions_dirty_ = true;
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "XcpTransport.hpp"
+
 #include <chrono>
 #include <cstdint>
 #include <format>
@@ -10,34 +12,22 @@
 #include <string>
 #include <vector>
 
-// XCP on CAN / CAN FD (ASAM XCP part 3): one XCP packet per CAN frame, no transport header. Uses its own raw
-// socket that only receives the slave's ID, so it does not depend on the Live sockets. Blocking, used by the
-// XcpMaster worker thread only. IDs with bit 31 set (or > 0x7FF) are 29-bit IDs.
-class XcpCanTransport {
+// XCP on CAN / CAN FD over a local SocketCAN interface. Uses its own raw socket that only receives the slave's ID,
+// so it does not depend on the Live sockets. IDs with bit 31 set (or > 0x7FF) are 29-bit IDs.
+class XcpCanTransport : public XcpTransport {
 public:
     XcpCanTransport(std::string interface, uint32_t tx_id, uint32_t rx_id, bool fd, bool pad);   // throws
-    ~XcpCanTransport();
+    ~XcpCanTransport() override;
     XcpCanTransport(const XcpCanTransport&) = delete;
     XcpCanTransport& operator=(const XcpCanTransport&) = delete;
 
-    // Throws std::runtime_error on a socket error (bus off, interface down, ...).
-    void send(std::span<const uint8_t> packet);
-    // Next packet of the slave, nullopt after `timeout`. Throws on a socket error.
-    std::optional<std::vector<uint8_t>> receive(std::chrono::microseconds timeout);
-
-    std::size_t max_packet() const { return fd_ ? 64 : 8; }
-    bool        fd() const { return fd_; }
-    bool        pad() const { return pad_; }
-    void        set_pad(bool pad) { pad_ = pad; }
-    const std::string& interface() const { return interface_; }
+    void send(std::span<const uint8_t> packet) override;
+    std::optional<std::vector<uint8_t>> receive(std::chrono::microseconds timeout) override;
 
     friend std::ostream& operator<<(std::ostream& os, const XcpCanTransport& t);
 
 private:
-    std::string interface_;
-    uint32_t    tx_id_, rx_id_;
-    bool        fd_, pad_;
-    int         sock_ = -1;
+    int sock_ = -1;
 };
 
 template <>

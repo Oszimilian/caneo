@@ -2,8 +2,12 @@
 
 #include "GraphWindow.hpp"
 #include "flow/Flow.hpp"
+#include "eth/EthRuntime.hpp"
+#include "eth/ProtoSchema.hpp"
+#include "eth/ProtoValue.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <format>
 #include <imgui.h>
 #include <imgui_stdlib.h>
@@ -28,6 +32,8 @@ const ImVec4 COL_ACTIVE = ImVec4(0.15f, 0.60f, 0.20f, 1.0f);
 struct TypeInfo { const char* type; const char* label; ImU32 color; };
 constexpr TypeInfo TYPES[] = {
     { "can_in",    "CAN In",    IM_COL32( 40,  90, 160, 255) },
+    { "udp_in",    "UDP In",    IM_COL32(180, 100,  30, 255) },
+    { "udp_out",   "UDP Out",   IM_COL32( 30, 130, 140, 255) },
     { "can_out",   "CAN Out",   IM_COL32(180, 100,  30, 255) },
     { "lua",       "Lua",       IM_COL32( 40, 130,  60, 255) },
     { "generator", "Generator", IM_COL32(120,  60, 150, 255) },
@@ -87,11 +93,15 @@ public:
     {
         std::vector<std::string> out;
         for (const auto& i : state_.running().interfaces) out.push_back(i.name);
+        // ETH streams (decoded inputs / encoded outputs) of the running pipeline: "eth/<block name>"
+        for (const auto& n : eth_nodes())
+            if ((n.type == "proto_decode" || n.type == "proto_encode") && !n.name.empty()) out.push_back(eth::iface(n.name));
         return out;
     }
 
     const std::vector<Msg>& messages(const std::string& iface) override
     {
+        if (eth::is_iface(iface)) return eth_messages(iface);
         const auto model = state_.models().model_for(iface);
         auto&      c     = cache_[iface];
         if (c.model != model) {   // DBC (re)loaded
@@ -108,10 +118,46 @@ public:
     }
 
 private:
+    // Blocks of the running ETH pipeline (flows read what runs, not unapplied edits in ETH > Settings).
+    const std::vector<PipelineNodeSpec>& eth_nodes() const
+    {
+        if (const auto* rt = state_.eth_runtime()) return rt->applied().nodes;
+        return state_.config().eth.pipeline.nodes;
+    }
+
+    // One "message" = the block's message type; signals = the field paths (received fields if available,
+    // else the paths of the type with repeated fields shown as [0]..[3]).
+    const std::vector<Msg>& eth_messages(const std::string& iface)
+    {
+        auto& out = eth_cache_[iface];
+        out.clear();
+        const std::string name = iface.substr(4);
+        const auto&       nodes = eth_nodes();
+        const auto        node  = std::ranges::find(nodes, name, &PipelineNodeSpec::name);
+        if (node == nodes.end()) return out;
+        const auto schema = state_.protos().get(node->proto);
+        if (!schema || !schema->ok()) return out;
+        // every message type of the block's .proto file (the flow block picks one)
+        const auto snap = state_.eth_runtime() ? state_.eth_runtime()->snapshot() : EthRuntime::Snapshot{};
+        for (const auto& full : schema->message_names()) {
+            const auto* desc = schema->find_message(full);
+            if (!desc) continue;
+            Msg m{desc->name(), {}};
+            if (node->type == "proto_decode")   // inputs: the fields received with this type, if any
+                for (const auto& st : snap.streams)
+                    if (st.name == name && st.message == full)
+                        for (const auto& sig : st.signals) m.signals.push_back(sig.name);
+            if (m.signals.empty()) m.signals = proto_value::field_paths(desc);
+            out.push_back(std::move(m));
+        }
+        return out;
+    }
+
     struct Cache {
         std::shared_ptr<const SendModel> model;
         std::vector<Msg>                 msgs;
     };
+    std::map<std::string, std::vector<Msg>> eth_cache_;
     AppState&                    state_;
     std::map<std::string, Cache> cache_;
 };
@@ -231,9 +277,11 @@ void FlowEditorWindow::add_node(const std::string& type, float x, float y)
     n.y    = y;
     n.name = std::format("{} {}", type == "lua_position" ? "Position" : type_info(type).label, n.id);
     if (type == "can_in" || type == "can_out") {
-        if (const auto ifaces = backend_->interfaces(); !ifaces.empty())
-            n.interface = ifaces.front();
+        for (const auto& i : backend_->interfaces())
+            if (!eth::is_iface(i)) { n.interface = i; break; }
         n.name = type_info(type).label;
+    } else if (type == "udp_in" || type == "udp_out") {
+        n.name = type_info(type).label;   // stream + message are chosen in the block
     } else if (type == "lua") {
         n.code = Flow::LUA_TEMPLATE;
     } else if (type == "lua_position") {
@@ -263,7 +311,7 @@ void FlowEditorWindow::remove_node(int id)
 // Replaces the signal (= port) list of a CAN block; links follow their signal.
 void FlowEditorWindow::set_signals(FlowNodeSpec& node, std::vector<std::string> signals)
 {
-    const bool is_out = node.type == "can_in";   // can_in has output ports
+    const bool is_out = node.type == "can_in" || node.type == "udp_in";   // inputs have output ports
     auto new_port = [&](int old_port) -> int {
         if (old_port < 0 || old_port >= static_cast<int>(node.signals.size())) return -1;
         const auto it = std::ranges::find(signals, node.signals[static_cast<std::size_t>(old_port)]);
@@ -346,8 +394,19 @@ bool FlowEditorWindow::signal_popup(FlowNodeSpec& node, const std::vector<FlowBa
                 set_signals(node, {});
                 changed = true;
             }
+            ImGui::SameLine();
+            if (ImGui::IsWindowAppearing()) sig_filter_.clear();
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+            ImGui::InputTextWithHint("##sigfilter", "filter", &sig_filter_);
+            std::string sf = sig_filter_;
+            std::ranges::transform(sf, sf.begin(), [](unsigned char c) { return std::tolower(c); });
             ImGui::Separator();
             for (const auto& name : msg.signals) {
+                if (!sf.empty()) {
+                    std::string low = name;
+                    std::ranges::transform(low, low.begin(), [](unsigned char c) { return std::tolower(c); });
+                    if (low.find(sf) == std::string::npos) continue;
+                }
                 bool on = std::ranges::find(node.signals, name) != node.signals.end();
                 if (ImGui::Checkbox(name.c_str(), &on)) {
                     // keep DBC order so ports do not jump around
@@ -364,6 +423,80 @@ bool FlowEditorWindow::signal_popup(FlowNodeSpec& node, const std::vector<FlowBa
         ImGui::EndPopup();
     }
     return changed;
+}
+
+// UDP In / UDP Out: one list "<message>  [stream]" of the decode (in) / encode (out) blocks of the running ETH pipeline,
+// filterable by message or stream. Messages of the used .proto files without such a block are listed greyed out.
+bool FlowEditorWindow::eth_combo(FlowNodeSpec& node, bool tx)
+{
+    bool changed = false;
+    const std::string stream  = eth::is_iface(node.interface) ? node.interface.substr(4) : std::string{};
+    const std::string preview = node.msg.empty() ? "(protobuf message)" : std::format("{}  [{}]", node.msg, stream);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    if (!ImGui::BeginCombo("##ethmsg", preview.c_str(), ImGuiComboFlags_HeightLarge)) return false;
+    if (ImGui::IsWindowAppearing()) {
+        ImGui::SetKeyboardFocusHere();
+        msg_filter_.clear();
+    }
+    ImGui::InputTextWithHint("##filter", "filter: message or stream", &msg_filter_);
+    std::string f = msg_filter_;
+    std::ranges::transform(f, f.begin(), [](unsigned char c) { return std::tolower(c); });
+
+    // every message type of every decode (in) / encode (out) block of the running pipeline
+    const auto* rt    = state_.eth_runtime();
+    const auto& nodes = rt ? rt->applied().nodes : state_.config().eth.pipeline.nodes;
+    const char* block = tx ? "proto_encode" : "proto_decode";
+    bool any = false;
+    for (const auto& n : nodes) {
+        if (n.type != block || n.name.empty()) continue;
+        const auto schema = state_.protos().get(n.proto);
+        if (!schema || !schema->ok()) continue;
+        const std::string iface = eth::iface(n.name);
+        for (const auto& full : schema->message_names()) {
+            const std::string name  = full.substr(full.rfind('.') == std::string::npos ? 0 : full.rfind('.') + 1);
+            const std::string label = std::format("{}  [{}]", name, n.name);
+            std::string       low   = label;
+            std::ranges::transform(low, low.begin(), [](unsigned char c) { return std::tolower(c); });
+            if (!f.empty() && low.find(f) == std::string::npos) continue;
+            any = true;
+            const bool cur = iface == node.interface && name == node.msg;
+            if (ImGui::Selectable(label.c_str(), cur) && !cur) {
+                node.interface = iface;
+                node.msg       = name;
+                set_signals(node, {});
+                node.name = node.msg;
+                changed   = true;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s from %s", full.c_str(), n.proto.c_str());
+        }
+    }
+    if (!any)
+        ImGui::TextDisabled(!msg_filter_.empty() ? "nothing matches"
+                            : tx ? "no Encode blocks (with a .proto file) - ETH > Settings"
+                                 : "no Decode blocks (with a .proto file) - ETH > Settings");
+    ImGui::EndCombo();
+    return changed;
+}
+
+std::string FlowEditorWindow::eth_problem(const FlowNodeSpec& node, bool tx) const
+{
+    if (!eth::is_iface(node.interface) || node.msg.empty()) return {};
+    const auto* rt = state_.eth_runtime();
+    if (!rt) return {};
+    const std::string stream = node.interface.substr(4);
+    if (!rt->running()) return "ETH pipeline stopped (Start in the menu bar)";
+    bool stream_found = false;
+    for (const auto& s : rt->snapshot().streams) {
+        if (s.name != stream) continue;
+        stream_found = true;
+        const std::string short_name = s.message.substr(s.message.rfind('.') == std::string::npos ? 0 : s.message.rfind('.') + 1);
+        if (short_name != node.msg) continue;
+        if (!s.error.empty() && tx) return s.error;
+        if (s.count == 0) return tx ? "nothing sent yet" : "nothing received as " + node.msg + " yet";
+        return {};
+    }
+    return stream_found ? std::format("{} is not in the .proto file of '{}'", node.msg, stream)
+                        : std::format("stream '{}' is not in the ETH pipeline (ETH > Settings)", stream);
 }
 
 // ─── rendering ──────────────────────────────────────────────────────────────
@@ -500,10 +633,11 @@ void FlowEditorWindow::render_canvas(const FlowInfo* info)
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     zoom_.toolbar(ImVec2(avail.x * 0.5f, avail.y * 0.5f));
     ImGui::SameLine();
-    ImGui::TextDisabled("wheel = zoom, right-drag = pan");
+    ImGui::TextDisabled("wheel = zoom, right-drag = pan, Space = fit");
     ImGui::BeginChild("##canvas", ImVec2(0, -log_h), false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
     const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImVec2 canvas = ImGui::GetContentRegionAvail();
     zoom_.begin();
     ImNodes::BeginNodeEditor();
     zoom_.inside();
@@ -536,6 +670,11 @@ void FlowEditorWindow::render_canvas(const FlowInfo* info)
         add_x_ = (mp.x - origin.x - pan.x) / zoom_.zoom;
         add_y_ = (mp.y - origin.y - pan.y) / zoom_.zoom;
         open_add_popup_ = true;
+    }
+    if (zoom_.want_fit(hovered)) {
+        std::vector<int> ids;
+        for (const auto& n : edit_.nodes) ids.push_back(n.id);
+        zoom_.fit(ids, canvas);
     }
     if (zoom_.changed) positions_dirty_ = true;
 
@@ -612,9 +751,9 @@ void FlowEditorWindow::render_add_popup()
         // grouped: sources -> processing -> sinks
         struct Group { const char* title; std::initializer_list<std::string_view> types; };
         const Group groups[] = {
-            { "Inputs",     { "can_in", "generator", "const", "slider", "button" } },
+            { "Inputs",     { "can_in", "udp_in", "generator", "const", "slider", "button" } },
             { "Processing", { "lua", "lua_position", "add", "mul", "gain", "integrator", "sin", "cos", "diff", "compare", "movavg", "fft", "rs", "switch" } },
-            { "Outputs",    { "can_out", "scope", "csv" } },
+            { "Outputs",    { "can_out", "udp_out", "scope", "csv" } },
         };
         bool first = true;
         for (const auto& g : groups) {
@@ -623,6 +762,9 @@ void FlowEditorWindow::render_add_popup()
             ImGui::TextDisabled("%s", g.title);
             for (const auto type : g.types) {
                 if (backend_->offline() && type == "can_out") continue;
+                // ETH live view: UDP In / UDP Out, CAN: CAN In / CAN Out
+                if (type == (eth_ ? "can_in" : "udp_in") || type == (eth_ ? "can_out" : "udp_out")) continue;
+                if (backend_->offline() && type == "udp_out") continue;
                 if (!backend_->offline() && type == "csv") continue;
                 for (const auto& t : TYPES)
                     if (type == t.type && ImGui::MenuItem(t.label))
@@ -640,7 +782,7 @@ void FlowEditorWindow::render_plot_popup()
         open_plot_popup_ = false;
     }
     if (!ImGui::BeginPopup("##flow_plot")) return;
-    GraphWindow* gw = state_.graph_window();
+    GraphWindow* gw = eth_ && state_.eth_graph_window() ? state_.eth_graph_window() : state_.graph_window();   // ETH view: ETH Graphs
     ImGui::TextUnformatted(plot_series_.c_str());
     ImGui::Separator();
     if (!gw) {
@@ -680,7 +822,7 @@ void FlowEditorWindow::render_node(FlowNodeSpec& node, std::size_t idx, const Fl
     ImGui::PushID(node.id);
 
     ImNodes::BeginNodeTitleBar();
-    ImGui::TextUnformatted(node.type == "can_in" || node.type == "can_out"
+    ImGui::TextUnformatted(node.type == "can_in" || node.type == "can_out" || node.type == "udp_in" || node.type == "udp_out"
                                ? std::format("{}: {}", ti.label, node.msg.empty() ? "?" : node.msg).c_str()
                                : node.type == "scope" ? ti.label : node.name.c_str());
     ImNodes::EndNodeTitleBar();
@@ -690,7 +832,8 @@ void FlowEditorWindow::render_node(FlowNodeSpec& node, std::size_t idx, const Fl
         ImGui::SetNextItemWidth(em * 12);
         if (ImGui::BeginCombo("##iface", node.interface.empty() ? "(interface)" : node.interface.c_str())) {
             for (const auto& i : ifaces)
-                if (ImGui::Selectable(i.c_str(), i == node.interface) && i != node.interface) {
+                if (!eth::is_iface(i) &&   // ETH streams: UDP In block
+                    ImGui::Selectable(i.c_str(), i == node.interface) && i != node.interface) {
                     node.interface = i;
                     node.msg.clear();
                     set_signals(node, {});
@@ -723,6 +866,36 @@ void FlowEditorWindow::render_node(FlowNodeSpec& node, std::size_t idx, const Fl
                 if (edit_idx_ >= 0) backend_->trigger(static_cast<std::size_t>(edit_idx_), node.id);
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sends the message once (the flow has to be running)");
+        }
+    } else if (node.type == "udp_in" || node.type == "udp_out") {
+        const bool tx = node.type == "udp_out";
+        eth_combo(node, tx);
+        signal_popup(node, backend_->messages(node.interface));
+        if (tx) {
+            ImGui::SetNextItemWidth(em * 6);
+            ImGui::InputInt("period ms", &node.period_ms, 0, 0);
+            node.period_ms = std::max(0, node.period_ms);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = send once when the flow starts");
+            // constants for the fields whose input is not connected
+            node.sig_values.resize(node.signals.size(), 0.0);
+            for (std::size_t k = 0; k < node.signals.size(); ++k) {
+                const bool linked = std::ranges::any_of(edit_.links, [&](const FlowLinkSpec& l) {
+                    return l.to_node == node.id && l.to_port == static_cast<int>(k);
+                });
+                ImGui::BeginDisabled(linked);
+                ImGui::PushID(static_cast<int>(k));
+                ImGui::SetNextItemWidth(em * 7);
+                ImGui::InputDouble(node.signals[k].c_str(), &node.sig_values[k], 0, 0, "%.6g");
+                ImGui::PopID();
+                ImGui::EndDisabled();
+            }
+            if (ImGui::Button("Send now") && edit_idx_ >= 0) backend_->trigger(static_cast<std::size_t>(edit_idx_), node.id);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sends the message once (the flow has to be running)");
+        }
+        if (const auto problem = eth_problem(node, tx); !problem.empty()) {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + em * 14);
+            ImGui::TextColored(COL_ERROR, "%s", problem.c_str());
+            ImGui::PopTextWrapPos();
         }
     } else if (node.type == "lua") {
         {   // output names: "a, b" -> two output ports, step() returns {a = .., b = ..}
@@ -906,7 +1079,7 @@ void FlowEditorWindow::render_node(FlowNodeSpec& node, std::size_t idx, const Fl
 
     const int n_in = flow_in_ports(node), n_out = flow_out_ports(node);
     auto port_name = [&](int p, bool out) -> std::string {
-        if (node.type == "can_in" || node.type == "can_out" || node.type == "csv")
+        if (node.type == "can_in" || node.type == "can_out" || node.type == "udp_in" || node.type == "udp_out" || node.type == "csv")
             return p < static_cast<int>(node.signals.size()) ? node.signals[static_cast<std::size_t>(p)] : "?";
         if (node.type == "add" || node.type == "mul" || node.type == "compare") {
             if (!out) return p == 0 ? "a" : "b";

@@ -59,6 +59,8 @@ public:
 
     // Embedded use for one flow: no flow chooser / New / Delete in the toolbar.
     void set_compact(bool compact) { compact_ = compact; }
+    // ETH live view: the block menu offers "UDP In" / "UDP Out" (ETH streams) instead of "CAN In" / "CAN Out".
+    void set_eth(bool eth) { eth_ = eth; }
     void open_flow(std::size_t idx) { select(idx); }
     void start_new_flow() { new_flow(); }
     int  current_flow() const { return has_edit_ ? edit_idx_ : -1; }   // index of the shown flow, -1 = none / unsaved
@@ -96,6 +98,8 @@ private:
 
     bool msg_combo(FlowNodeSpec& node, const std::vector<FlowBackend::Msg>& msgs);
     bool signal_popup(FlowNodeSpec& node, const std::vector<FlowBackend::Msg>& msgs);
+    bool eth_combo(FlowNodeSpec& node, bool tx);   // stream + protobuf message of a UDP In / UDP Out block (filterable)
+    std::string eth_problem(const FlowNodeSpec& node, bool tx) const;   // empty if the stream runs with that message
 
     AppState&                    state_;
     std::unique_ptr<FlowBackend> backend_;
@@ -119,6 +123,8 @@ private:
     std::string plot_series_;
     bool        open_plot_popup_ = false;
     std::string msg_filter_;
+    std::string sig_filter_;   // signal popup
+    bool        eth_ = false;
     FileBrowser csv_browser_;
     int         csv_browse_node_ = 0;   // block whose path is being chosen
     bool        open_csv_browser_ = false;

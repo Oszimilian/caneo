@@ -127,6 +127,8 @@ struct GraphSignalConfig {
     int                   y_axis = 0;  // 0=Y1, 1=Y2, 2=Y3
     std::optional<double> y_min;       // overrides the DBC range
     std::optional<double> y_max;
+
+    bool operator==(const GraphSignalConfig&) const = default;
 };
 
 struct GraphConfig {
@@ -134,6 +136,8 @@ struct GraphConfig {
     double                         window_s = 30.0; // visible time window
     bool                           auto_y   = true;
     std::vector<GraphSignalConfig> signals;
+
+    bool operator==(const GraphConfig&) const = default;
 };
 
 struct GuiConfig {
@@ -236,6 +240,14 @@ struct PipelineNodeSpec {
     int                      xcp_timeout_ms = 100;     // XCP T1
     bool                     xcp_pad        = false;   // pad frames to 8 / the next CAN FD length (MAX_DLC_REQUIRED)
     std::string              format = "mcap";
+    // ETH pipeline (Config::eth): udp_in (bind address + port), udp_out (host + port), proto_decode / proto_encode
+    // (.proto file; `message` is unused, the flows pick the type), process (= the live flows, no settings); code / period_ms: unused (old Lua process block)
+    std::string              host = "127.0.0.1";   // udp_out: destination; udp_in: bind address
+    int                      port = 5000;
+    std::string              proto;
+    std::string              message;
+    std::string              code;
+    int                      period_ms = 0;
 
     bool operator==(const PipelineNodeSpec&) const = default;
 };
@@ -264,6 +276,8 @@ struct XcpTargetConfig {
     int         addr_ext   = 0;
     int         timeout_ms = 100;
     bool        pad        = false;
+    std::string grpc;            // remote channel of a caneo gRPC server ("host:port"), empty = local interface
+    std::string remote;          // grpc: channel name on the server
 
     bool operator==(const XcpTargetConfig&) const = default;
 };
@@ -296,6 +310,16 @@ struct GrpcConfig {
     bool operator==(const GrpcConfig&) const = default;
 };
 
+// Config `eth:` - Ethernet mode: UDP inputs / outputs carrying protobuf messages (GUI only).
+//   udp_in -> proto_decode -> live / process ;  process -> proto_encode -> udp_out
+struct EthConfig {
+    PipelineSpec             pipeline;
+    std::vector<GraphConfig> graphs;          // graphs of the ETH live view
+    std::vector<std::string> proto_history;   // .proto files opened / saved in the PROTO mode, newest first
+
+    bool operator==(const EthConfig&) const = default;
+};
+
 struct Config {
     bool                         virtual_can = false;
     std::string                  log_file_path;     // as written, may start with ~/
@@ -314,6 +338,7 @@ struct Config {
     std::vector<FlowSpec>        debug_flows;     // offline flows of the Debug view (run on loaded logs)
     std::vector<XcpTargetConfig> xcp_targets;     // derived from the `xcp` pipeline blocks (not saved separately)
     XcpConfig                    xcp;             // config `xcp:` - XCP mode
+    EthConfig                    eth;             // config `eth:` - Ethernet / protobuf mode
 
     // log_file_path with ~ expanded; nullopt if not set.
     std::optional<std::filesystem::path> log_dir() const;

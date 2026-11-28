@@ -54,6 +54,8 @@ void SocketGrpc::start() {
                 const auto& data = proto_frame.data();
                 std::vector<uint8_t> payload(data.begin(), data.end());
                 auto frame = std::make_unique<CanFrame>(std::move(hdr), std::move(payload));
+                if (proto_frame.timestamp_us() != 0)
+                    frame->set_timestamp(map_remote_time(proto_frame.timestamp_us()));
                 boost::asio::post(io_, [this, f = std::move(frame)]() mutable {
                     if (callback_) callback_(std::move(f));
                 });
@@ -70,6 +72,19 @@ void SocketGrpc::start() {
                 std::this_thread::sleep_for(std::chrono::seconds(2));
         }
     });
+}
+
+// The server's timestamps (taken at its CAN controller) run on the server's clock, which need not be synchronised
+// with ours (the Pi has no NTP on an isolated network). Map them with the smallest seen offset (= the frame
+// with the least network latency): the spacing of the frames stays the one measured at the hardware. A jump of
+// more than 1 s (server clock set, reconnect to another server) restarts the estimate.
+std::chrono::system_clock::time_point SocketGrpc::map_remote_time(int64_t remote_us) {
+    using namespace std::chrono;
+    const auto now = duration_cast<microseconds>(system_clock::now().time_since_epoch());
+    const auto d   = now - microseconds(remote_us);
+    if (!remote_offset_ || d < *remote_offset_ || d - *remote_offset_ > seconds(1))
+        remote_offset_ = d;
+    return system_clock::time_point(duration_cast<system_clock::duration>(microseconds(remote_us) + *remote_offset_));
 }
 
 void SocketGrpc::stop() {

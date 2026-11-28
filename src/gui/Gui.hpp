@@ -22,12 +22,17 @@ class DbcEditor;
 class XcpView;
 class ILogControl;
 class SettingsWindow;
+class EthPipelineWindow;
+class ProtoEditor;
 
 class Gui {
 public:
     // iface_configs: the running channels (one trace tab each).
     // Live = the normal windows; Debug = full-screen offline log viewer.
     enum class Mode { Live, Debug, Dbc, Xcp, Settings };
+    // Top row of the menu bar: CAN or Ethernet; the second row shows the modes of that domain.
+    enum class Domain { Can, Eth };
+    enum class EthMode { Live, Proto, Settings };
 
     Gui(const std::vector<InterfaceConfig>& iface_configs, AppState& state);
     ~Gui();
@@ -47,6 +52,11 @@ public:
 
     // Returns the shared GraphWindow. Valid for the lifetime of this Gui.
     GraphWindow* graph_window() { return graph_window_; }
+    // Graphs of the ETH live view.
+    GraphWindow* eth_graph_window() { return eth_graph_window_; }
+
+    // Thread-safe: a decoded / sent ETH message (asio thread) for the ETH live windows.
+    void update_eth(const CanFrame& frame);
 
     // Shows a connection status indicator in the menu bar.
     // connected_fn is called each frame from the render thread.
@@ -74,9 +84,15 @@ public:
 
 private:
     void render_menu_bar();
-    void render_mode_toggle(); // centre of the menu bar
+    void render_domain_toggle(); // centre of the menu bar: CAN | ETH
+    void render_mode_bar();      // second row: the modes of the domain
+    void render_mode_toggle();
+    void render_eth_mode_toggle();
+    void render_eth_live();
     void render_status(); // right side of the menu bar
     void render_channel_button();
+    void start_eth(ChannelResult& res);   // after Start: the ETH pipeline too
+    void stop_eth();
     void render_reset_button();
     void render_welcome();
     void build_default_layout(unsigned int dockspace_id);
@@ -121,6 +137,13 @@ private:
     FileBrowser                        welcome_browser_;
 
     Mode                        mode_ = Mode::Live;
+    Domain                      domain_ = Domain::Can;
+    EthMode                     eth_mode_ = EthMode::Live;
+    bool                        in_eth_settings_ = false;   // last frame showed ETH > Settings (leaving it applies changes)
+    GraphWindow*                eth_graph_window_ = nullptr;
+    std::vector<std::unique_ptr<Window>> eth_windows_;   // ETH live view (+ the shared flow windows)
+    std::unique_ptr<ProtoEditor>        proto_editor_;
+    std::unique_ptr<EthPipelineWindow>  eth_settings_;
     std::unique_ptr<DebugView>  debug_view_;
     std::unique_ptr<DbcEditor>  dbc_editor_;
     std::unique_ptr<XcpView>    xcp_view_;

@@ -166,7 +166,11 @@ void derive_interfaces(Config& cfg)
             }
             if (!connected) continue;
             for (auto& t : xcp)
-                if (t.interface == ic.name) t.fd = ic.fd;
+                if (t.interface == ic.name) {
+                    t.fd     = ic.fd;
+                    t.grpc   = ic.grpc;
+                    t.remote = ic.is_remote() ? ic.remote_name() : std::string{};
+                }
             seen.insert(ic.name);
             out.push_back(std::move(ic));
         }

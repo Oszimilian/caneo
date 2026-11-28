@@ -40,7 +40,7 @@ std::runtime_error sys_error(const std::string& what)
 }   // namespace
 
 XcpCanTransport::XcpCanTransport(std::string interface, uint32_t tx_id, uint32_t rx_id, bool fd, bool pad)
-    : interface_(std::move(interface)), tx_id_(tx_id), rx_id_(rx_id), fd_(fd), pad_(pad)
+    : XcpTransport(std::move(interface), tx_id, rx_id, fd, pad)
 {
     sock_ = ::socket(PF_CAN, SOCK_RAW, CAN_RAW);
     if (sock_ < 0) throw sys_error("XCP: cannot open CAN socket");

@@ -93,8 +93,14 @@ void FlowsWindow::render()
             const std::string err = f.state->log.error();
             const bool        bad = !err.empty() || !f.loaded;
             if (bad) ImGui::PushStyleColor(ImGuiCol_Text, COL_ERROR);
+            // name | status | x
+            const ImGuiStyle& st     = ImGui::GetStyle();
+            const float       x_w    = ImGui::GetFrameHeight();
+            const float       stat_w = ImGui::CalcTextSize("running").x;
+            const float       name_w = std::max(ImGui::GetContentRegionAvail().x - stat_w - x_w - 2.0f * st.ItemSpacing.x,
+                                                ImGui::GetFontSize() * 4.0f);
             const bool selected = editor_.current_flow() == static_cast<int>(f.idx);
-            if (ImGui::Selectable(f.spec.name.c_str(), selected)) {
+            if (ImGui::Selectable(f.spec.name.c_str(), selected, ImGuiSelectableFlags_None, ImVec2(name_w, 0))) {
                 editor_.open_flow(f.idx);
                 editor_.visible = true;
                 ImGui::SetWindowFocus(editor_.title());
@@ -102,11 +108,6 @@ void FlowsWindow::render()
             if (bad) ImGui::PopStyleColor();
             if (ImGui::IsItemHovered() && bad)
                 ImGui::SetTooltip("%s", err.empty() ? "not loaded" : err.c_str());
-
-            ImGui::SameLine(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("running").x * 0.5f);
-            if (bad)               ImGui::TextColored(COL_ERROR, "error");
-            else if (f.running)    ImGui::TextColored(COL_ACTIVE, "running");
-            else                   ImGui::TextDisabled("stopped");
 
             if (ImGui::BeginPopupContextItem("##ctx")) {
                 if (ImGui::MenuItem("Open")) {
@@ -116,6 +117,25 @@ void FlowsWindow::render()
                 }
                 if (ImGui::MenuItem("Duplicate")) duplicate = f.idx;
                 if (ImGui::MenuItem("Delete")) remove = f.idx;
+                ImGui::EndPopup();
+            }
+
+            ImGui::SameLine();
+            if (bad)               ImGui::TextColored(COL_ERROR, "error");
+            else if (f.running)    ImGui::TextColored(COL_ACTIVE, "running");
+            else                   ImGui::TextDisabled("stopped");
+
+            ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - x_w);
+            if (ImGui::Button("x", ImVec2(x_w, 0))) ImGui::OpenPopup("##del");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Delete flow");
+            if (ImGui::BeginPopup("##del")) {
+                ImGui::Text("Delete flow '%s'?", f.spec.name.c_str());
+                if (ImGui::Button("Delete")) {
+                    remove = f.idx;
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
                 ImGui::EndPopup();
             }
             ImGui::PopID();

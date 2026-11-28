@@ -7,8 +7,9 @@ FlowEngine::FlowEngine(boost::asio::io_context& io, const SignalStore* store, Se
 // shared_ptr: asio handlers must be copyable
 std::shared_ptr<std::unique_ptr<Flow>> FlowEngine::make(const FlowSpec& spec)
 {
-    return std::make_shared<std::unique_ptr<Flow>>(
-        std::make_unique<Flow>(io_, spec, store_, send_fn_, output_fn_, model_fn_));
+    auto flow = std::make_unique<Flow>(io_, spec, store_, send_fn_, output_fn_, model_fn_);
+    flow->set_eth_send(eth_send_fn_);
+    return std::make_shared<std::unique_ptr<Flow>>(std::move(flow));
 }
 
 void FlowEngine::add(const FlowSpec& spec)

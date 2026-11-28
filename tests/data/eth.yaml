@@ -1,0 +1,35 @@
+# Ethernet mode: UDP in -> protobuf decode -> live + flows (process) -> encode -> UDP out
+eth:
+  pipeline:
+    nodes:
+      - {id: 1, type: udp_in, x: 0, y: 0, host: 0.0.0.0, port: 5005}
+      - {id: 2, type: proto_decode, name: pose, x: 250, y: 0, proto: eth_test.proto}
+      - {id: 3, type: live, x: 500, y: -100}
+      - {id: 4, type: process, x: 500, y: 50}
+      - {id: 5, type: proto_encode, name: cmd, x: 750, y: 50, proto: eth_test.proto}
+      - {id: 6, type: udp_out, x: 1000, y: 50, host: 127.0.0.1, port: 6006}
+    links:
+      - [1, 0, 2, 0]
+      - [2, 0, 3, 0]
+      - [2, 0, 4, 0]
+      - [4, 0, 5, 0]
+      - [5, 0, 6, 0]
+  graphs:
+    - name: Pose
+      window_s: 10
+      auto_y: true
+      signals:
+        - {interface: eth/pose, msg: Pose, signal: x}
+        - {interface: eth/pose, msg: Pose, signal: "wheels[0].speed", y_axis: 1}
+  proto_history: [tests/data/eth_test.proto]
+flows:
+  - name: double
+    enabled: true
+    step_ms: 10
+    nodes:
+      - {id: 1, type: udp_in, name: Pose, x: 0, y: 0, interface: eth/pose, msg: Pose, signals: [x, "wheels[0].speed"]}
+      - {id: 2, type: slider, name: Slider, x: 0, y: 150, min: 0, max: 10, value: 3}
+      - {id: 3, type: udp_out, name: Command, x: 400, y: 0, interface: eth/cmd, msg: Command, signals: [x, mode], period_ms: 20, sig_values: [0, 2]}
+    links:
+      - [1, 0, 3, 0]
+      - [2, 0, 3, 1]

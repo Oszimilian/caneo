@@ -6,6 +6,8 @@
 //   caneo_xcp_test --iface vcan0 --tx 0x7F0 --rx 0x7F1 [--fd] [--nopad] (--elf <file> | --a2l <file>)
 //                  [--read <var>]... [--write <var>=<value>]... [--poll <var>]... [--daq <var>:<event>]...
 //                  [--seconds N]
+//   --grpc host:port: XCP through a caneo --grpc_server (e.g. the Pi), --iface = the channel on the server
+#include "xcp/XcpGrpcTransport.hpp"
 #include "xcp/A2lReader.hpp"
 #include "xcp/ElfReader.hpp"
 #include "xcp/XcpMaster.hpp"
@@ -154,6 +156,7 @@ int main(int argc, char* argv[])
         if (a == "--elf") elf_path = next();
         else if (a == "--a2l") a2l_path = next();
         else if (a == "--iface") target.interface = next();
+        else if (a == "--grpc") target.grpc = next();   // host:port of a caneo --grpc_server, --iface = its channel
         else if (a == "--tx") target.tx_id = static_cast<uint32_t>(std::stoul(next(), nullptr, 0));
         else if (a == "--rx") target.rx_id = static_cast<uint32_t>(std::stoul(next(), nullptr, 0));
         else if (a == "--fd") target.fd = true;
@@ -197,6 +200,10 @@ int main(int argc, char* argv[])
     };
 
     XcpMaster m(target);
+    if (!target.grpc.empty())
+        m.set_transport_factory([](const XcpTargetConfig& c) -> std::unique_ptr<XcpTransport> {
+            return std::make_unique<XcpGrpcTransport>(c.interface, c.grpc, c.interface, c.tx_id, c.rx_id, c.fd, c.pad);
+        });
     std::mutex mu;
     std::map<std::string, std::pair<int, double>> seen;   // count, last
     m.set_sample_fn([&](const std::string& n, double t, double v) {

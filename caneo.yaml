@@ -2,8 +2,8 @@
 virtual: false
 log_file_path: ~/Dokumente/Logs
 gui:
-  scale: 1
-  theme: dark
+  scale: 1.5
+  theme: light
 grpc:
   enabled: true
 logging:
@@ -13,25 +13,6 @@ logging:
   min_interval_ms: 0
   flush_s: 10
 interfaces:
-  can2:
-    dbc: /home/maximilian/Git/fse_datenbasen_2713/can3.dbc
-    virtual: true
-  can6:
-    dbc: ""
-    baudrate: 1000000
-    fd: true
-    data_baudrate: 2000000
-    virtual: true
-    live: false
-    log: false
-  can0:
-    dbc: /home/maximilian/Git/fse_datenbasen_2713/can4.dbc
-    baudrate: 1000000
-    log: false
-  can1:
-    dbc: ""
-    baudrate: 1000000
-    log: false
   pican0:
     dbc: /home/maximilian/Git/fse_datenbasen_2713/can3.dbc
     log: false
@@ -43,175 +24,100 @@ interfaces:
     grpc: 192.168.10.75:50051
     remote: can1
   pican2:
-    dbc: /home/maximilian/Git/fse_datenbasen_2713/can3.dbc
+    dbc: ""
+    live: false
     log: false
     grpc: 192.168.10.75:50051
     remote: can2
-  pican3:
-    dbc: /home/maximilian/Git/fse_datenbasen_2713/can3.dbc
+  can6:
+    dbc: ""
+    baudrate: 500000
+    fd: true
+    data_baudrate: 2000000
+    virtual: true
+    live: false
     log: false
-    grpc: 192.168.10.75:50051
-    remote: can3
 pipeline:
   nodes:
-    - id: 1
-      type: live
-      x: 1312.54102
-      y: 8.85780811
-    - id: 2
-      type: log
-      x: 1326.71338
-      y: 183.659668
-      format: mcap
-    - id: 3
-      type: virtual_socketcan
-      x: 0
-      y: 0
-      channels: [can2]
-    - id: 4
-      type: baudrate
-      x: 320.000061
-      y: 0
-      baudrate: 1000000
-      virtual: true
-    - id: 5
-      type: decode
-      x: 640.000122
-      y: 0
-      dbc: /home/maximilian/Git/fse_datenbasen_2713/can3.dbc
-    - id: 6
-      type: virtual_socketcan
-      x: 3.00000072
-      y: 332.999969
-      channels: [can6]
-    - id: 7
-      type: baudrate
-      x: 382
-      y: 352.000061
-      baudrate: 1000000
-      virtual: false
-      fd: true
-      data_baudrate: 2000000
-    - id: 8
-      type: xcp
-      name: ECU
-      x: 874.999573
-      y: 396.999908
-      tx_id: 0x7e0
-      rx_id: 0x7e1
-      addr_ext: 0
-      timeout_ms: 100
-      pad: false
-    - id: 9
-      type: hw_socketcan
-      x: -186.000031
-      y: 765
-      device: usb:0c72:0011:@3-3.2.1.3
-      channels: [can0, can1]
-    - id: 10
-      type: baudrate
-      x: 367.000214
-      y: 765
-      baudrate: 1000000
-      virtual: false
-    - id: 11
-      type: decode
-      x: 722.000122
-      y: 801.999634
-      dbc: /home/maximilian/Git/fse_datenbasen_2713/can4.dbc
-    - id: 12
-      type: live
-      x: 1153
-      y: 898.999817
-    - id: 13
-      type: baudrate
-      x: 372.000061
-      y: 1008.99976
-      baudrate: 1000000
-      virtual: false
-    - id: 14
-      type: live
-      x: 842.999573
-      y: 1061
     - id: 15
       type: grpc_socketcan
-      x: -154.608948
-      y: 1347.9967
+      x: 73.3910522
+      y: 154.996704
       address: 192.168.10.75:50051
       prefix: pi
       channels: [can0, can1, can2, can3]
     - id: 16
       type: baudrate
-      x: 444.68161
-      y: 1377.14331
+      x: 572.681641
+      y: 393.14328
       baudrate: 1000000
       virtual: false
     - id: 17
       type: baudrate
-      x: 469.755981
-      y: 1611.97546
+      x: 597.755981
+      y: 627.975464
       baudrate: 1000000
       virtual: false
     - id: 18
       type: baudrate
-      x: 467.595032
-      y: 1858.85925
+      x: 595.595032
+      y: 874.859253
       baudrate: 1000000
       virtual: false
+      fd: true
+      data_baudrate: 1000000
     - id: 19
       type: decode
-      x: 898.181396
-      y: 1397.76208
+      x: 1026.1814
+      y: 413.762085
       dbc: /home/maximilian/Git/fse_datenbasen_2713/can3.dbc
     - id: 21
       type: decode
-      x: 903.496643
-      y: 1619.20654
+      x: 1031.49658
+      y: 635.206543
       dbc: /home/maximilian/Git/fse_datenbasen_2713/can4.dbc
-    - id: 22
-      type: live
-      x: 1432.52527
-      y: 1949.08435
     - id: 23
       type: live
-      x: 1457.99573
-      y: 1697.15613
+      x: 1585.99585
+      y: 713.156189
     - id: 24
       type: live
-      x: 1481.02576
-      y: 1475.71106
+      x: 1609.02576
+      y: 491.71109
     - id: 25
-      type: baudrate
-      x: 468.822052
-      y: 2118.95703
-      baudrate: 1000000
-      virtual: false
+      type: xcp
+      name: ECU 2
+      x: 1039
+      y: 858.000061
+      tx_id: 0x7e0
+      rx_id: 0x7e1
+      addr_ext: 0
+      timeout_ms: 100
+      pad: false
     - id: 26
-      type: decode
-      x: 915.897827
-      y: 1877.85522
-      dbc: /home/maximilian/Git/fse_datenbasen_2713/can3.dbc
+      type: virtual_socketcan
+      x: 27.8179035
+      y: 1245.94922
+      channels: [can6]
     - id: 27
-      type: decode
-      x: 908.811096
-      y: 2125.87402
-      dbc: /home/maximilian/Git/fse_datenbasen_2713/can3.dbc
-    - id: 29
-      type: live
-      x: 1488.93726
-      y: 2213.62915
+      type: baudrate
+      x: 581.247742
+      y: 1254.73389
+      baudrate: 500000
+      virtual: false
+      fd: true
+      data_baudrate: 2000000
+    - id: 28
+      type: xcp
+      name: ECU 3
+      x: 1042.19836
+      y: 1244.52246
+      tx_id: 0x7e0
+      rx_id: 0x7e1
+      addr_ext: 0
+      timeout_ms: 100
+      pad: false
   links:
-    - [3, 0, 4, 0]
-    - [4, 0, 5, 0]
-    - [5, 0, 1, 0]
-    - [5, 0, 2, 0]
-    - [6, 0, 7, 0]
-    - [7, 0, 8, 0]
-    - [9, 0, 10, 0]
-    - [10, 0, 11, 0]
-    - [11, 0, 12, 0]
-    - [9, 1, 13, 0]
-    - [13, 0, 14, 0]
     - [15, 0, 16, 0]
     - [15, 1, 17, 0]
     - [15, 2, 18, 0]
@@ -219,11 +125,9 @@ pipeline:
     - [17, 0, 21, 0]
     - [19, 0, 24, 0]
     - [21, 0, 23, 0]
-    - [18, 0, 26, 0]
-    - [25, 0, 27, 0]
-    - [26, 0, 22, 0]
-    - [27, 0, 29, 0]
-    - [15, 3, 25, 0]
+    - [18, 0, 25, 0]
+    - [26, 0, 27, 0]
+    - [27, 0, 28, 0]
 graphs:
   - name: Federweg
     window_s: 30
@@ -242,6 +146,9 @@ graphs:
       - interface: can2
         msg: SS_ELMO_TARGET
         signal: SS_ELMO_TARGET_LWS
+      - interface: pican1
+        msg: BMaS_Commands
+        signal: Akku_Fan_Dutycycle
   - name: Graph 2
     window_s: 30
     auto_y: true
@@ -331,114 +238,116 @@ debug_history:
       - name: Plot 2
         plots:
           - [can2/M01_Brake_Pressure_Front/Brake_Pressure_Front, can2/M01_Brake_Pressure_Rear/Brake_Pressure_Rear]
+eth:
+  pipeline:
+    nodes:
+      - id: 1
+        type: udp_out
+        x: 1441
+        y: 517
+        host: 127.0.0.1
+        port: 6000
+      - id: 2
+        type: proto_encode
+        name: out1
+        x: 844
+        y: 419
+        proto: /home/maximilian/Dokumente/Starkstrom/MABY/Protobuf/example/motor.proto
+      - id: 3
+        type: process
+        x: 326
+        y: 346
+      - id: 4
+        type: udp_in
+        x: 25
+        y: 805
+        host: 0.0.0.0
+        port: 6000
+      - id: 5
+        type: proto_decode
+        name: in1
+        x: 627
+        y: 892
+        proto: /home/maximilian/Dokumente/Starkstrom/MABY/Protobuf/example/motor.proto
+      - id: 6
+        type: live
+        x: 1408
+        y: 965
+      - id: 7
+        type: udp_in
+        x: 57
+        y: 1261
+        host: 0.0.0.0
+        port: 6969
+      - id: 8
+        type: proto_decode
+        name: in2
+        x: 686
+        y: 1318
+        proto: /home/maximilian/MABY/REALTIME/_BUILD/gen/eth/proto/udp0_tx_frame.proto
+      - id: 9
+        type: live
+        x: 1346
+        y: 1320
+    links:
+      - [2, 0, 1, 0]
+      - [3, 0, 2, 0]
+      - [4, 0, 5, 0]
+      - [5, 0, 6, 0]
+      - [7, 0, 8, 0]
+      - [8, 0, 9, 0]
+  graphs:
+    - name: Graph 2
+      window_s: 30
+      auto_y: true
+      signals:
+        - interface: eth/in1
+          msg: MotorCmd
+          signal: speed_rpm
+        - interface: eth/in2
+          msg: MabyUdp0TxFrame
+          signal: telemetry.accel.x
+          y_axis: 1
+  proto_history:
+    - /home/maximilian/Dokumente/Starkstrom/MABY/Protobuf/example/motor.proto
+    - /home/maximilian/Dokumente/Starkstrom/MABY/Protobuf/example/motor.proto
+    - /home/maximilian/Dokumente/Starkstrom/MABY/test.proto
 flows:
-  - name: Test
-    enabled: false
+  - name: flow 1
+    enabled: true
     step_ms: 10
     nodes:
       - id: 1
+        type: udp_out
+        name: MotorCmd
+        x: 620.999939
+        y: 316.999969
+        interface: eth/out1
+        msg: MotorCmd
+        signals: [id, speed_rpm, enable]
+        period_ms: 10
+        sig_values: [0, 0, 0]
+      - id: 3
         type: generator
-        name: Generator 1
-        x: 414
-        y: 359
+        name: Generator 3
+        x: 71.0000076
+        y: 472.999969
         wave: sin
         amplitude: 100
-        offset: 100
-        frequency: 1
+        offset: 50
+        frequency: 2
         phase: 0
         duty: 0.5
-      - id: 2
-        type: compare
-        name: Compare 2
-        x: 797
-        y: 577
-        op: <
-      - id: 3
-        type: const
-        name: Const 3
-        x: 421
-        y: 689
-        offset: 50
       - id: 4
-        type: scope
-        name: scope4
-        x: 1182
-        y: 617
-      - id: 5
-        type: can_out
-        name: RFC4800_LWS
-        x: 1166
-        y: 236
-        interface: can3
-        msg: RFC4800_LWS
-        signals: [LWS_Sensor]
-        period_ms: 1
-        sig_values: [0]
-      - id: 6
-        type: button
-        name: Button 6
-        x: 543
-        y: 859
-      - id: 7
-        type: button
-        name: Button 7
-        x: 546
-        y: 969
-      - id: 8
-        type: rs
-        name: RS Flip-Flop 8
-        x: 814
-        y: 886
-        op: R
-      - id: 9
         type: const
-        name: Const 9
-        x: 1071
-        y: 818
-        offset: 10
-      - id: 10
-        type: const
-        name: Const 10
-        x: 1098
-        y: 1001
-        offset: 100
-      - id: 11
-        type: switch
-        name: Switch 11
-        x: 1364
-        y: 829
-      - id: 12
-        type: scope
-        name: scope12
-        x: 1619
-        y: 889
+        name: Const 4
+        x: 131
+        y: 251.000015
+        offset: 1
     links:
-      - [3, 0, 2, 1]
-      - [1, 0, 2, 0]
-      - [2, 0, 4, 0]
-      - [1, 0, 5, 0]
-      - [6, 0, 8, 0]
-      - [7, 0, 8, 1]
-      - [9, 0, 11, 0]
-      - [10, 0, 11, 1]
-      - [8, 0, 11, 2]
-      - [11, 0, 12, 0]
-  - name: "Send: AMK1_FR_Setpoints"
-    enabled: false
-    step_ms: 5
-    nodes:
-      - id: 1
-        type: can_out
-        name: CAN Out
-        x: 268
-        y: 167
-        interface: can0
-        msg: AMK1_FR_Setpoints
-        signals: [AMK1_FR_Control_bInverterOn, AMK1_FR_Control_bDcOn, AMK1_FR_Control_bEnable, AMK1_FR_Control_bErrorReset, AMK1_FR_TarkgetVelocity, AMK1_FR_TorqueLimitPositiv, AMK1_FR_TorqueLimitNegativ]
-        period_ms: 10
-        sig_values: [0, 0, 0, 0, 0, 0, 0]
-    links:
-      []
+      - [3, 0, 1, 1]
+      - [4, 0, 1, 0]
+      - [4, 0, 1, 2]
 debug_flows:
   - name: flow 1
     enabled: true

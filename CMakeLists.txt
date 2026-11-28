@@ -84,7 +84,12 @@ add_executable(caneo
     src/xcp/A2lReader.cpp
     src/xcp/ElfReader.cpp
     src/xcp/XcpCanTransport.cpp
+    src/xcp/XcpGrpcTransport.cpp
     src/xcp/XcpMaster.cpp
+    src/eth/ProtoSchema.cpp
+    src/eth/ProtoValue.cpp
+    src/eth/ProtoText.cpp
+    src/eth/EthRuntime.cpp
 )
 
 if(CANEO_GUI)
@@ -98,6 +103,7 @@ if(CANEO_GUI)
         src/gui/TraceContainerWindow.cpp
         src/gui/SendWindow.cpp
         src/gui/FileBrowser.cpp
+        src/config/RecentFiles.cpp
         src/gui/SettingsWindow.cpp
         src/gui/GuiStyle.cpp
         src/gui/FlowsWindow.cpp
@@ -107,6 +113,9 @@ if(CANEO_GUI)
         src/gui/DbcNetwork.cpp
         src/gui/PipelineWindow.cpp
         src/gui/XcpView.cpp
+        src/gui/EthMessagesWindow.cpp
+        src/gui/EthPipelineWindow.cpp
+        src/gui/ProtoEditor.cpp
         src/modes/run_gui.cpp
         ${CANEO_FONTS_CPP}
     )
@@ -161,6 +170,7 @@ target_link_libraries(caneo PRIVATE
     ftxui::component ftxui::dom ftxui::screen
     yaml-cpp::yaml-cpp
     protobuf::libprotobuf
+    protobuf::libprotoc   # compiler::Importer: .proto files parsed at runtime (ETH mode)
     mcap::mcap
     lua::lua
     sol2::sol2
@@ -192,9 +202,25 @@ if(CANEO_BUILD_TESTS)
                                        ${CMAKE_CURRENT_BINARY_DIR}/roundtrip_xcp.yaml
              WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 
+    add_test(NAME config_roundtrip_eth
+             COMMAND caneo_config_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/eth.yaml
+                                       ${CMAKE_CURRENT_BINARY_DIR}/roundtrip_eth.yaml
+             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+
+    # ETH: .proto parsing / printing, protobuf <-> Lua, and a UDP round trip through EthRuntime on localhost
+    add_executable(caneo_eth_test tests/eth_test.cpp src/eth/ProtoSchema.cpp src/eth/ProtoValue.cpp src/eth/ProtoText.cpp
+                   src/eth/EthRuntime.cpp src/action/Action.cpp src/frame/DataFrame.cpp src/frame/CanFrame.cpp
+                   src/config/Config.cpp src/config/Pipeline.cpp)
+    target_include_directories(caneo_eth_test PRIVATE src)
+    target_link_libraries(caneo_eth_test PRIVATE Boost::system protobuf::libprotobuf protobuf::libprotoc lua::lua sol2::sol2
+                          yaml-cpp::yaml-cpp)
+    add_test(NAME eth COMMAND caneo_eth_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/eth_test.proto)
+
     # XCP: ELF reader self-check + a command line master for manual tests against a slave (scripts/xcp_sim.py)
-    add_executable(caneo_xcp_test tests/xcp_test.cpp src/xcp/A2lReader.cpp src/xcp/ElfReader.cpp src/xcp/XcpCanTransport.cpp src/xcp/XcpMaster.cpp)
-    target_include_directories(caneo_xcp_test PRIVATE src)
-    target_link_libraries(caneo_xcp_test PRIVATE elfio::elfio libdwarf::libdwarf)
+    add_executable(caneo_xcp_test tests/xcp_test.cpp src/xcp/A2lReader.cpp src/xcp/ElfReader.cpp src/xcp/XcpCanTransport.cpp
+                   src/xcp/XcpGrpcTransport.cpp src/xcp/XcpMaster.cpp src/grpc/RemoteInterfaces.cpp
+                   "${PROTO_OUT_DIR}/can_stream.pb.cc" "${PROTO_OUT_DIR}/can_stream.grpc.pb.cc")
+    target_include_directories(caneo_xcp_test PRIVATE src "${PROTO_OUT_DIR}")
+    target_link_libraries(caneo_xcp_test PRIVATE elfio::elfio libdwarf::libdwarf gRPC::grpc++ protobuf::libprotobuf)
     add_test(NAME xcp_codec COMMAND caneo_xcp_test --selftest)
 endif()

@@ -25,6 +25,8 @@ public:
 
     // Optional: called when a client sends a frame via the Send RPC.
     void set_send_fn(SendFn fn) { send_fn_ = std::move(fn); }
+    // Frames with the fd flag (XCP on CAN FD): sent as CAN FD frames even with <= 8 bytes. Unset = send_fn.
+    void set_fd_send_fn(SendFn fn) { fd_send_fn_ = std::move(fn); }
 
     // Attach the server-side log controller so remote clients can start/stop it.
     void set_log_controller(LogController* lc) { log_controller_ = lc; }
@@ -73,6 +75,7 @@ private:
     std::vector<std::shared_ptr<Subscriber>> subscribers_;
     std::mutex                               subs_mutex_;
     SendFn                                   send_fn_;
+    SendFn                                   fd_send_fn_;
     LogController*                           log_controller_ = nullptr;
     std::vector<InterfaceConfig>             interfaces_;
     std::mutex                               interfaces_mutex_;
