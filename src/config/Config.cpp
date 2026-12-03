@@ -1,4 +1,5 @@
 #include "Config.hpp"
+#include "compat/platform.hpp"
 #include "Pipeline.hpp"
 
 #include <cstdlib>
@@ -11,9 +12,8 @@ std::filesystem::path expand_path(const std::string& raw) {
     if (raw == ".")
         return std::filesystem::current_path();
     if (raw.starts_with("~/")) {
-        const char* home = std::getenv("HOME");
-        if (home)
-            return std::filesystem::path(home) / raw.substr(2);
+        if (const auto home = platform::home_dir(); !home.empty())
+            return home / raw.substr(2);
     }
     return raw;
 }
@@ -33,7 +33,7 @@ bool Config::same_channels(const Config& other) const {
         if (a.name != b.name || a.dbc != b.dbc || a.baudrate != b.baudrate || a.fd != b.fd ||
             a.data_baudrate != b.data_baudrate ||
             a.virtual_can != b.virtual_can || a.live != b.live || a.log != b.log ||
-            a.grpc != b.grpc || a.remote != b.remote)
+            a.grpc != b.grpc || a.remote != b.remote || a.pcan != b.pcan)
             return false;
     }
     return logging.format == other.logging.format;
@@ -296,7 +296,7 @@ static void emit_pipeline(YAML::Emitter& out, const PipelineSpec& p, const char*
         out << YAML::Key << "type" << YAML::Value << n.type;
         if (!n.name.empty()) out << YAML::Key << "name" << YAML::Value << n.name;
         out << YAML::Key << "x" << YAML::Value << n.x << YAML::Key << "y" << YAML::Value << n.y;
-        if (n.type == "hw_socketcan" || n.type == "virtual_socketcan") {
+        if (n.type == "hw_socketcan" || n.type == "virtual_socketcan" || n.type == "pcan") {
             if (!n.device.empty()) out << YAML::Key << "device" << YAML::Value << n.device;
             out << YAML::Key << "channels" << YAML::Value << YAML::Flow << YAML::BeginSeq;
             for (const auto& c : n.channels) out << c;
@@ -353,7 +353,7 @@ static Config parse_config(const YAML::Node& root) {
         result.gui.autosave_s = get_or<int>(gui, "autosave_s", result.gui.autosave_s);
     }
     if (const auto& grpc = root["grpc"])
-        result.grpc.enabled = get_or<bool>(grpc, "enabled", false);
+        result.grpc.enabled = get_or<bool>(grpc, "enabled", result.grpc.enabled);
 
     if (const auto& log = root["logging"]) {
         auto& o = result.logging;
@@ -444,6 +444,7 @@ static Config parse_config(const YAML::Node& root) {
                 cfg.log         = get_or<bool>(entry.second, "log", true);
                 cfg.grpc        = get_or<std::string>(entry.second, "grpc", "");
                 cfg.remote      = get_or<std::string>(entry.second, "remote", "");
+                cfg.pcan        = get_or<bool>(entry.second, "pcan", false);
                 if (entry.second["actions"])
                     cfg.actions = parse_actions(entry.second["actions"], cfg.name);
             }
@@ -586,9 +587,9 @@ std::string config_to_yaml(const Config& config) {
         out << YAML::Key << "autosave_s" << YAML::Value << config.gui.autosave_s;
     out << YAML::EndMap;
 
-    if (config.grpc.enabled) {
+    if (config.grpc.enabled != GrpcConfig{}.enabled) {   // only a non-default value
         out << YAML::Key << "grpc" << YAML::Value << YAML::BeginMap;
-        out << YAML::Key << "enabled" << YAML::Value << true;
+        out << YAML::Key << "enabled" << YAML::Value << config.grpc.enabled;
         out << YAML::EndMap;
     }
 
@@ -612,6 +613,7 @@ std::string config_to_yaml(const Config& config) {
                 out << YAML::Key << "data_baudrate" << YAML::Value << iface.data_baudrate;
         }
         if (iface.virtual_can) out << YAML::Key << "virtual" << YAML::Value << true;
+        if (iface.pcan)        out << YAML::Key << "pcan" << YAML::Value << true;
         if (!iface.live)       out << YAML::Key << "live" << YAML::Value << false;
         if (!iface.log)        out << YAML::Key << "log" << YAML::Value << false;
         if (iface.is_remote()) {

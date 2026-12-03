@@ -14,7 +14,7 @@
 #include "grpc/CanStreamServer.hpp"
 #include "guard/GuardEngine.hpp"
 #include "socket/Socket.hpp"
-#include "socket/SocketCAN.hpp"
+#include "socket/LocalCan.hpp"
 #include "socket/SocketGrpc.hpp"
 #include <algorithm>
 
@@ -29,7 +29,7 @@ void run_tui(const AppConfig& app) {
     boost::asio::io_context io;
     DecoderRegistry decoders;
     std::vector<std::unique_ptr<Socket>> sockets;
-    std::map<std::string, SocketCAN*>  socket_map;       // populated in SocketCAN mode
+    std::map<std::string, LocalCanSocket*> socket_map;   // local channels (SocketCAN / PCAN)
     std::map<std::string, SocketGrpc*> grpc_socket_map;  // populated in grpc_client mode
 
     SendFn send_fn = [&socket_map, &grpc_socket_map](const std::string& iface, uint64_t id,
@@ -97,9 +97,9 @@ void run_tui(const AppConfig& app) {
             decoders.add_interface(cfg.name, cfg.dbc);
         std::unique_ptr<Socket> sock;
         if (app.grpc_client.empty() && !cfg.is_remote()) {
-            auto* can = new SocketCAN(io, cfg.name);
-            socket_map[cfg.name] = can;
-            sock.reset(can);
+            auto can = open_local_can(io, cfg);
+            socket_map[cfg.name] = can.get();
+            sock = std::move(can);
         } else {
             auto* gs = cfg.is_remote() ? new SocketGrpc(io, cfg.name, cfg.grpc, cfg.remote_name())
                                           : new SocketGrpc(io, cfg.name, app.grpc_client);

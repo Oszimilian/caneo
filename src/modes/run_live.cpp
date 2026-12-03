@@ -12,7 +12,7 @@
 #include "model/SignalStore.hpp"
 #include "proto/ProtoLogRegistry.hpp"
 #include "socket/Socket.hpp"
-#include "socket/SocketCAN.hpp"
+#include "socket/LocalCan.hpp"
 #include "socket/SocketGrpc.hpp"
 
 #include "action/Action.hpp"
@@ -29,7 +29,7 @@ void run_live(const AppConfig& app) {
     boost::asio::io_context io;
     DecoderRegistry decoders;
     std::vector<std::unique_ptr<Socket>> sockets;
-    std::map<std::string, SocketCAN*>  socket_map;
+    std::map<std::string, LocalCanSocket*> socket_map;
     std::map<std::string, SocketGrpc*> grpc_socket_map;
 
     SendFn send_fn = [&socket_map, &grpc_socket_map](const std::string& iface, uint64_t id,
@@ -85,9 +85,11 @@ void run_live(const AppConfig& app) {
         const auto* ic = i < app.config.interfaces.size() ? &app.config.interfaces[i] : nullptr;
         const bool remote = ic && ic->is_remote();   // gRPC SocketCAN block: channel of another caneo
         if (app.grpc_client.empty() && !remote) {
-            auto* can = new SocketCAN(io, sets[i].interface());
-            socket_map[sets[i].interface()] = can;
-            sock.reset(can);
+            InterfaceConfig local = ic ? *ic : InterfaceConfig{};
+            local.name = sets[i].interface();
+            auto can = open_local_can(io, local);
+            socket_map[sets[i].interface()] = can.get();
+            sock = std::move(can);
         } else {
             auto* gs = remote ? new SocketGrpc(io, sets[i].interface(), ic->grpc, ic->remote_name())
                               : new SocketGrpc(io, sets[i].interface(), app.grpc_client);

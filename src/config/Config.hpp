@@ -1,5 +1,7 @@
 #pragma once
 
+#include "compat/platform.hpp"
+
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -202,6 +204,7 @@ struct InterfaceConfig {
     bool                    log  = true;           // frames are logged
     std::string             grpc;                  // non-empty: remote channel of a caneo gRPC server ("host:port")
     std::string             remote;                // grpc: channel name on the server (empty = name)
+    bool                    pcan = false;          // PEAK channel through PCAN-Basic (Windows), name pcan_usb1 ...
     std::vector<ActionSpec> actions;
 
     bool        is_remote() const { return !grpc.empty(); }
@@ -213,6 +216,7 @@ struct InterfaceConfig {
 //   virtual_socketcan  channels (vcan interface names)                           -> one output port per channel
 //   grpc_socketcan     address (caneo gRPC server), prefix, channels (server names) -> one output port per channel;
 //                      only used with grpc.enabled, needs no baudrate block
+//   pcan               channels (pcan_usb1 ...; PEAK adapters on Windows)        -> one output port per channel
 //   baudrate           baudrate or virtual_can, fd + data_baudrate (CAN FD)      1 in -> 1 out
 //   xcp                xcp_* (CAN ids, address extension, timeout), name        1 in (XCP master on that channel)
 //   decode             dbc                                                       1 in -> 1 out
@@ -278,6 +282,9 @@ struct XcpTargetConfig {
     bool        pad        = false;
     std::string grpc;            // remote channel of a caneo gRPC server ("host:port"), empty = local interface
     std::string remote;          // grpc: channel name on the server
+    bool        pcan = false;    // PCAN-Basic channel: XCP opens it with these bit rates
+    uint32_t    baudrate      = 0;
+    uint32_t    data_baudrate = 0;
 
     bool operator==(const XcpTargetConfig&) const = default;
 };
@@ -304,8 +311,9 @@ struct XcpConfig {
 
 // Config `grpc:` - remote channels of a caneo gRPC server (caneo --grpc_server, e.g. the Raspberry Pi image).
 // enabled = the "gRPC SocketCAN" block is offered in Settings > Channels and its channels are opened.
+// Default on where local SocketCAN is missing (Windows): remote channels are the only CAN source there.
 struct GrpcConfig {
-    bool enabled = false;
+    bool enabled = !platform::has_socketcan;
 
     bool operator==(const GrpcConfig&) const = default;
 };

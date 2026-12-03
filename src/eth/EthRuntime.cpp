@@ -8,7 +8,14 @@
 #include <cstring>
 #include <future>
 #include <set>
+#ifndef _WIN32
 #include <sys/socket.h>
+#endif
+
+// windows.h (via asio) maps GetMessage to GetMessageA, which breaks protobuf's Reflection::GetMessage
+#ifdef GetMessage
+#undef GetMessage
+#endif
 
 namespace asio = boost::asio;
 using udp      = asio::ip::udp;
@@ -157,6 +164,13 @@ struct EthRuntime::Graph : std::enable_shared_from_this<Graph> {
     {
         auto& in = ins[i];
         for (;;) {
+#ifdef _WIN32
+            // No kernel receive timestamp: the time of reading (the socket is non-blocking, would_block ends the drain)
+            boost::system::error_code ec;
+            const std::size_t n = in.sock->receive(asio::buffer(in.buf.data(), in.buf.size()), 0, ec);
+            if (ec) return;
+            const auto ts = std::chrono::system_clock::now();
+#else
             iovec iov{in.buf.data(), in.buf.size()};
             alignas(cmsghdr) char control[CMSG_SPACE(sizeof(timespec)) * 2]{};
             msghdr msg{};
@@ -174,6 +188,7 @@ struct EthRuntime::Graph : std::enable_shared_from_this<Graph> {
                     ts = std::chrono::system_clock::time_point(std::chrono::duration_cast<std::chrono::system_clock::duration>(
                         std::chrono::seconds(t.tv_sec) + std::chrono::nanoseconds(t.tv_nsec)));
                 }
+#endif
             const std::string raw(in.buf.data(), static_cast<std::size_t>(n));
             for (const std::size_t di : in.decoders) received(decoders[di], raw, ts);
         }
@@ -356,8 +371,10 @@ std::vector<std::string> EthRuntime::configure(const PipelineSpec& spec)
                 in.sock->set_option(asio::socket_base::reuse_address(true));
                 in.sock->set_option(asio::socket_base::receive_buffer_size(1 << 21));
                 in.sock->bind(udp::endpoint(addr, static_cast<unsigned short>(n.port)));
+#ifndef _WIN32
                 const int on = 1;
                 ::setsockopt(in.sock->native_handle(), SOL_SOCKET, SO_TIMESTAMPNS, &on, sizeof(on));
+#endif
                 in.sock->non_blocking(true);
                 for (const auto* t : targets(n.id))
                     if (t->type == "proto_decode" && dec_idx.contains(t->id)) in.decoders.push_back(dec_idx.at(t->id));

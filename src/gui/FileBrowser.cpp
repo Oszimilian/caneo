@@ -1,4 +1,5 @@
 #include "FileBrowser.hpp"
+#include "compat/platform.hpp"
 
 #include "config/RecentFiles.hpp"
 
@@ -147,7 +148,7 @@ std::optional<fs::path> FileBrowser::render()
     }
     ImGui::SameLine();
     if (ImGui::Button("Home")) {
-        if (const char* home = std::getenv("HOME")) {
+        if (const auto home = platform::home_dir(); !home.empty()) {
             dir_ = home;
             refresh();
         }

@@ -23,7 +23,8 @@
 #include "grpc/RemoteInterfaces.hpp"
 #include "setup/InterfaceSetup.hpp"
 #include "socket/Socket.hpp"
-#include "socket/SocketCAN.hpp"
+#include "socket/LocalCan.hpp"
+#include "pcan/PcanChannel.hpp"
 #include "socket/SocketGrpc.hpp"
 #include <algorithm>
 
@@ -45,7 +46,7 @@ bool run_gui(AppConfig& app)
     boost::asio::io_context io;
     DecoderRegistry         decoders;
     std::vector<std::unique_ptr<Socket>> sockets;
-    std::map<std::string, SocketCAN*>  socket_map;       // populated in SocketCAN mode
+    std::map<std::string, LocalCanSocket*> socket_map;   // local channels (SocketCAN / PCAN)
     std::map<std::string, SocketGrpc*> grpc_socket_map;  // populated in grpc_client mode
     std::mutex                         grpc_map_mutex;   // the render thread reads connected()
 
@@ -180,16 +181,15 @@ bool run_gui(AppConfig& app)
             std::unique_ptr<Socket> sock;
             if (app.grpc_client.empty() && !cfg.is_remote()) {
                 // A missing interface must not kill the GUI.
-                SocketCAN* can = nullptr;
                 try {
-                    can = new SocketCAN(io, cfg.name);
+                    auto can = open_local_can(io, cfg);
+                    socket_map[cfg.name] = can.get();
+                    sock = std::move(can);
                 } catch (const std::exception& e) {
                     std::println(stderr, "Warning: {}", e.what());
                     errors.push_back(e.what());
                     continue;
                 }
-                socket_map[cfg.name] = can;
-                sock.reset(can);
             } else {
                 auto* gs = cfg.is_remote() ? new SocketGrpc(io, cfg.name, cfg.grpc, cfg.remote_name())
                                           : new SocketGrpc(io, cfg.name, app.grpc_client);
@@ -259,16 +259,18 @@ bool run_gui(AppConfig& app)
 
     // "Reset HW": local channels down + up (password only if caneo lacks CAP_NET_ADMIN), remote ones on their server
     gui->set_reset_control([&app](bool graphical) -> std::string {
-        std::vector<std::string>                        local;
+        std::vector<std::string>                        local, pcan_channels;
         std::map<std::string, std::vector<std::string>> remote;   // server address -> channel names there
         for (const auto& cfg : app.config.interfaces) {
             if (cfg.is_remote())                remote[cfg.grpc].push_back(cfg.remote_name());
             else if (!app.grpc_client.empty())  remote[app.grpc_client].push_back(cfg.name);
+            else if (uses_pcan(cfg))            pcan_channels.push_back(cfg.name);
             else                                local.push_back(cfg.name);
         }
         std::string err;
         const auto add = [&err](const std::string& e) { if (!e.empty()) err += (err.empty() ? "" : "\n  ") + e; };
         if (!local.empty()) add(reset_interfaces(local, /*allow_privileged=*/true, graphical));
+        for (const auto& name : pcan_channels) add(pcan::reset_channel(name));
         for (const auto& [address, names] : remote)
             if (auto r = reset_remote_interfaces(address, names); !r) add(address + ": " + r.error());
         return err;

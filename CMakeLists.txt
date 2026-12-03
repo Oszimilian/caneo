@@ -24,6 +24,32 @@ option(CANEO_STATIC_RUNTIME "Link libstdc++/libgcc statically (portable binaries
 # e.g. for the Raspberry Pi image (plat/rpi5)
 option(CANEO_GUI "Build the Dear ImGui GUI (needs GLFW + OpenGL)" ON)
 
+# Local CAN via Linux SocketCAN (channels, interface setup, XCP on CAN). OFF (default off Linux, e.g. Windows):
+# only remote channels of a caneo --grpc_server (gRPC SocketCAN blocks / --grpc_client) are available.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(CANEO_SOCKETCAN_DEFAULT ON)
+else()
+    set(CANEO_SOCKETCAN_DEFAULT OFF)
+endif()
+option(CANEO_SOCKETCAN "Build local SocketCAN support (Linux only)" ${CANEO_SOCKETCAN_DEFAULT})
+if(CANEO_SOCKETCAN)
+    set(CANEO_SOCKETCAN_SOURCES src/socket/SocketCAN.cpp src/setup/CanDevices.cpp src/setup/InterfaceSetup.cpp)
+    set(CANEO_XCP_CAN_SOURCES   src/xcp/XcpCanTransport.cpp)
+    add_compile_definitions(CANEO_HAS_SOCKETCAN=1)
+else()
+    set(CANEO_SOCKETCAN_SOURCES src/socket/NoSocketCAN.cpp)
+    set(CANEO_XCP_CAN_SOURCES   src/xcp/NoXcpCanTransport.cpp)
+    add_compile_definitions(CANEO_HAS_SOCKETCAN=0)
+endif()
+
+if(WIN32)
+    # Windows 10+ API for asio; keep windows.h from defining min/max and from pulling in winsock 1
+    add_compile_definitions(_WIN32_WINNT=0x0A00 NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+endif()
+if(MSVC)
+    add_compile_options(/utf-8 /bigobj /permissive- /Zc:__cplusplus /Zc:preprocessor)
+endif()
+
 if(CANEO_GUI)
     find_package(glfw3 REQUIRED)
     find_package(OpenGL REQUIRED)
@@ -36,8 +62,12 @@ add_executable(caneo
     src/frame/CanFrame.cpp
     src/frame/DataFrameSet.cpp
     src/socket/Socket.cpp
-    src/socket/SocketCAN.cpp
     src/socket/SocketGrpc.cpp
+    src/socket/SocketPcan.cpp
+    src/socket/LocalCan.cpp
+    src/pcan/PcanChannel.cpp
+    src/pcan/PcanNames.cpp
+    src/xcp/XcpPcanTransport.cpp
     src/decoder/DbcPppWrapper.cpp
     src/decoder/DecoderRegistry.cpp
     src/gui/TuiDataFrameSet.cpp
@@ -51,9 +81,7 @@ add_executable(caneo
     src/config/Config.cpp
     src/config/Pipeline.cpp
     src/config/RecentConfigs.cpp
-    src/setup/CanDevices.cpp
     src/config/AppConfig.cpp
-    src/setup/InterfaceSetup.cpp
     src/send/SendModel.cpp
     src/action/Action.cpp
     src/action/ActionHandler.cpp
@@ -83,13 +111,14 @@ add_executable(caneo
     src/modes/run_live.cpp
     src/xcp/A2lReader.cpp
     src/xcp/ElfReader.cpp
-    src/xcp/XcpCanTransport.cpp
     src/xcp/XcpGrpcTransport.cpp
     src/xcp/XcpMaster.cpp
     src/eth/ProtoSchema.cpp
     src/eth/ProtoValue.cpp
     src/eth/ProtoText.cpp
     src/eth/EthRuntime.cpp
+    ${CANEO_SOCKETCAN_SOURCES}
+    ${CANEO_XCP_CAN_SOURCES}
 )
 
 if(CANEO_GUI)
@@ -181,8 +210,13 @@ target_link_libraries(caneo PRIVATE
     libdwarf::libdwarf
 )
 
-if(CANEO_STATIC_RUNTIME)
+if(CANEO_STATIC_RUNTIME AND NOT MSVC)
     target_link_options(caneo PRIVATE -static-libstdc++ -static-libgcc)
+endif()
+
+if(WIN32)
+    # UTF-8 process code page (file names with characters outside the ANSI code page)
+    target_sources(caneo PRIVATE cmake/windows/caneo.manifest)
 endif()
 
 # Small self-checks without extra test framework: `ctest --test-dir build`
@@ -202,6 +236,11 @@ if(CANEO_BUILD_TESTS)
                                        ${CMAKE_CURRENT_BINARY_DIR}/roundtrip_xcp.yaml
              WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 
+    add_test(NAME config_roundtrip_pcan
+             COMMAND caneo_config_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pcan.yaml
+                                       ${CMAKE_CURRENT_BINARY_DIR}/roundtrip_pcan.yaml
+             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+
     add_test(NAME config_roundtrip_eth
              COMMAND caneo_config_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/eth.yaml
                                        ${CMAKE_CURRENT_BINARY_DIR}/roundtrip_eth.yaml
@@ -217,10 +256,16 @@ if(CANEO_BUILD_TESTS)
     add_test(NAME eth COMMAND caneo_eth_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/eth_test.proto)
 
     # XCP: ELF reader self-check + a command line master for manual tests against a slave (scripts/xcp_sim.py)
-    add_executable(caneo_xcp_test tests/xcp_test.cpp src/xcp/A2lReader.cpp src/xcp/ElfReader.cpp src/xcp/XcpCanTransport.cpp
+    add_executable(caneo_xcp_test tests/xcp_test.cpp src/xcp/A2lReader.cpp src/xcp/ElfReader.cpp ${CANEO_XCP_CAN_SOURCES}
                    src/xcp/XcpGrpcTransport.cpp src/xcp/XcpMaster.cpp src/grpc/RemoteInterfaces.cpp
+                   src/xcp/XcpPcanTransport.cpp src/pcan/PcanChannel.cpp src/pcan/PcanNames.cpp
                    "${PROTO_OUT_DIR}/can_stream.pb.cc" "${PROTO_OUT_DIR}/can_stream.grpc.pb.cc")
     target_include_directories(caneo_xcp_test PRIVATE src "${PROTO_OUT_DIR}")
     target_link_libraries(caneo_xcp_test PRIVATE elfio::elfio libdwarf::libdwarf gRPC::grpc++ protobuf::libprotobuf)
     add_test(NAME xcp_codec COMMAND caneo_xcp_test --selftest)
+
+    # PCAN: channel names and bit timing (no hardware needed)
+    add_executable(caneo_pcan_test tests/pcan_test.cpp src/pcan/PcanNames.cpp)
+    target_include_directories(caneo_pcan_test PRIVATE src)
+    add_test(NAME pcan_names COMMAND caneo_pcan_test)
 endif()

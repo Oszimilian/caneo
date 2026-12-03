@@ -1,4 +1,5 @@
 #include "AppState.hpp"
+#include "compat/platform.hpp"
 #include "config/RecentConfigs.hpp"
 #include "flow/Legacy.hpp"
 
@@ -79,8 +80,7 @@ void AppState::record_debug_session()
     }
     if (session->saved.empty()) {
         const std::time_t now = std::time(nullptr);
-        std::tm           tm{};
-        localtime_r(&now, &tm);
+        const std::tm tm = platform::local_time(now);
         char buf[32];
         std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M", &tm);
         session->saved = buf;

@@ -1,4 +1,5 @@
 #include "RecentConfigs.hpp"
+#include "compat/platform.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -11,9 +12,8 @@ namespace {
 
 fs::path store_path()
 {
-    if (const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x) return fs::path(x) / "caneo" / "recent_configs";
-    if (const char* h = std::getenv("HOME"); h && *h) return fs::path(h) / ".config" / "caneo" / "recent_configs";
-    return {};
+    const fs::path dir = platform::config_dir();
+    return dir.empty() ? fs::path{} : dir / "recent_configs";
 }
 
 std::vector<std::string> read_all()

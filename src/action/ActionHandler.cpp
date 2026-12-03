@@ -139,7 +139,7 @@ void ActionHandler::rebuild_snapshot() {
             .paused      = actions_[i]->is_paused(),
             .paused_at   = actions_[i]->paused_at(),
             .sin_amplitude = [&]{ auto* s = dynamic_cast<SinPeriodicAction*>(actions_[i].get()); return s ? s->amplitude()          : 0.0; }(),
-            .sin_period_ms = [&]{ auto* s = dynamic_cast<SinPeriodicAction*>(actions_[i].get()); return s ? s->sin_period().count() : 0L;  }(),
+            .sin_period_ms = [&]{ auto* s = dynamic_cast<SinPeriodicAction*>(actions_[i].get()); return s ? static_cast<long>(s->sin_period().count()) : 0L;  }(),
             .sin_offset    = [&]{ auto* s = dynamic_cast<SinPeriodicAction*>(actions_[i].get()); return s ? s->offset()             : 0.0; }(),
             .period      = actions_[i]->period(),
             .last_sent   = actions_[i]->last_sent(),

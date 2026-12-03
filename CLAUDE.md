@@ -12,6 +12,13 @@ A CAN bus visualization and send tool written in C++23.
 - Key dependencies: `boost::asio`, `dbcppp`, `ftxui`, `yaml-cpp`, `sol2`/Lua, gRPC, mcap, imgui/implot/glfw,
   `elfio` + `libdwarf` (XCP: ELF symbols / DWARF types)
 - dbcppp does not build with GCC >= 14 -> build in Docker (Ubuntu 24.04, GCC 13)
+- Windows (MSVC, native conan, `docs/building.md`), conan `-s compiler.runtime=static` (single exe, no VC++ redistributable): CMake `CANEO_SOCKETCAN` (default ON only on Linux; define
+  `CANEO_HAS_SOCKETCAN`, `platform::has_socketcan`). OFF: `src/socket/NoSocketCAN.cpp` (SocketCAN ctor throws, setup /
+  device detection stubs) and `src/xcp/NoXcpCanTransport.cpp` replace the Linux files; only gRPC channels;
+  `grpc.enabled` defaults to true (YAML writes it only when it differs). OS helpers (home / config dir, `~`
+  shortening, local/utc time) in `src/compat/platform.hpp`; restart = `restart_process()` in main.cpp (CreateProcess on Windows)
+- Portable names: windows.h (pulled in by asio) defines macros like `SendMessage`, `GetMessage`, `far`, `near`, `min`/`max`
+  (NOMINMAX is set); MSVC has a global `::type_info` - do not use these as identifiers
 
 ## Build commands
 ```bash
@@ -88,6 +95,18 @@ A CAN bus visualization and send tool written in C++23.
 - `virtual: true`: loads `vcan` kernel module, creates missing vcan interfaces, brings them up
 - `virtual: false`: sets CAN bitrate and brings up real interfaces (skips if already up)
 - Uses `if_nametoindex()` + `/sys/class/net/<name>/operstate` for existence/state checks
+
+## PCAN on Windows (`src/pcan/`)
+- PEAK adapters through PCAN-Basic: `PCANBasic.dll` (PEAK device driver setup) is loaded at runtime (System32 / exe dir),
+  no link dependency; API types declared in `PcanChannel.cpp`. Non-Windows: stubs (peak_usb + SocketCAN there)
+- Pipeline block `pcan` (offered when `!platform::has_socketcan`), channels `pcan_usb1..16` / `pcan_pci*` / `pcan_lan*` ->
+  `InterfaceConfig::pcan` (no `plan_setup`; baudrate 0 = 500k; no virtual bus). `PcanNames.cpp`: names, 80 MHz FD timing
+  (CiA sample points like Linux), classic BTR codes (10k..1M)
+- `pcan::Channel` = one initialisation per channel and process, shared (`weak_ptr` registry): own reader thread (receive event),
+  listeners; `send()` hands own frames to the listeners (echo). Users: `SocketPcan` (posts to io), `XcpPcanTransport`
+  (`XcpTargetConfig::pcan` + bit rates, chosen in `XcpMaster`). "Reset HW" / `ResetInterfaces` = `pcan::reset_channel()`
+- Local channels are opened via `open_local_can()` (`src/socket/LocalCan.*`) -> `LocalCanSocket` (SocketCAN / SocketPcan)
+- Test without hardware: `caneo_pcan_test` (names, timing), `tests/data/pcan.yaml`
 
 ## CAN FD
 - `InterfaceConfig::fd` / `data_baudrate`; `plan_setup()`: `ip link set X type can bitrate B dbitrate D fd on` (reconfigures an
@@ -182,7 +201,7 @@ A CAN bus visualization and send tool written in C++23.
 
 ## Send model (`src/send/`)
 - `SendModel` — loads a DBC file independently of the decoder; provides:
-  - Sorted list of `SendMessage` (by CAN ID), each with sorted `SendSignal` entries (by start bit)
+  - Sorted list of `SendMsg` (not `SendMessage`: a windows.h macro) (by CAN ID), each with sorted `SendSignal` entries (by start bit)
   - `set_value(msg_idx, sig_idx, value)` — updates a signal's physical value
   - `encode(msg_idx)` → `vector<uint8_t>` — encodes all signals into raw CAN bytes via `dbcppp`
 

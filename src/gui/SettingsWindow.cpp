@@ -1,4 +1,5 @@
 #include "SettingsWindow.hpp"
+#include "compat/platform.hpp"
 
 #include "config/Pipeline.hpp"
 
@@ -276,7 +277,7 @@ void SettingsWindow::render_logging()
     if (ImGui::Button("...##viewer_exe")) {
         dialog_ = Dialog::ViewerExe;
         browser_.open("Select viewer program", FileBrowser::Mode::Open, {},
-                      std::getenv("HOME") ? fs::path(std::getenv("HOME")) / "Downloads" : fs::path{});
+                      platform::home_dir().empty() ? fs::path{} : platform::home_dir() / "Downloads");
     }
 
     if (!viewer_detected_) {

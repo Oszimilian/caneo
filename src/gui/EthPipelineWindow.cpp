@@ -30,7 +30,7 @@ constexpr TypeInfo TYPES[] = {
     { "udp_out",      "UDP Out",           IM_COL32( 30, 130, 140, 255) },
 };
 
-const TypeInfo& type_info(const std::string& t)
+const TypeInfo& block_type_info(const std::string& t)
 {
     for (const auto& i : TYPES)
         if (t == i.type) return i;
@@ -137,12 +137,13 @@ void EthPipelineWindow::add_node(const std::string& type, float x, float y)
         for (auto it = p.nodes.rbegin(); it != p.nodes.rend(); ++it)
             if (!it->proto.empty()) { n.proto = it->proto; break; }
     p.nodes.push_back(std::move(n));
+    positions_dirty_ = true;   // place the new block at (x, y) in the next frame
 }
 
 void EthPipelineWindow::render_block_menu()
 {
     const auto item = [&](const char* type) {
-        if (ImGui::MenuItem(type_info(type).label)) add_node(type, add_x_, add_y_);
+        if (ImGui::MenuItem(block_type_info(type).label)) add_node(type, add_x_, add_y_);
     };
     ImGui::TextDisabled("Inputs");
     item("udp_in");
@@ -160,7 +161,7 @@ void EthPipelineWindow::render_block_menu()
 void EthPipelineWindow::render_node(PipelineNodeSpec& n)
 {
     const float em   = ImGui::GetFontSize();
-    const auto& ti   = type_info(n.type);
+    const auto& ti   = block_type_info(n.type);
 
     ImNodes::PushColorStyle(ImNodesCol_TitleBar, ti.color);
     ImNodes::PushColorStyle(ImNodesCol_TitleBarHovered, ti.color + IM_COL32(25, 25, 25, 0));
@@ -328,8 +329,8 @@ void EthPipelineWindow::render_contents()
     // toolbar
     if (ImGui::Button("+ Block")) ImGui::OpenPopup("##eth_add_toolbar");
     if (ImGui::BeginPopup("##eth_add_toolbar")) {
-        add_x_ = 40.0f + 30.0f * static_cast<float>(p.nodes.size() % 8);
-        add_y_ = 40.0f + 30.0f * static_cast<float>(p.nodes.size() % 8);
+        add_x_ = (40.0f - ImNodes::EditorContextGetPanning().x) / zoom_.zoom + 30.0f * static_cast<float>(p.nodes.size() % 8);
+        add_y_ = (40.0f - ImNodes::EditorContextGetPanning().y) / zoom_.zoom + 30.0f * static_cast<float>(p.nodes.size() % 8);
         render_block_menu();
         ImGui::EndPopup();
     }
@@ -415,7 +416,7 @@ void EthPipelineWindow::render_contents()
                 p.links.push_back(l);
             } else if (from && to) {
                 link_error_ = std::format("{} cannot feed {} (UDP In -> Decode -> Live / Flows -> Encode -> UDP Out)",
-                                          type_info(from->type).label, type_info(to->type).label);
+                                          block_type_info(from->type).label, block_type_info(to->type).label);
             }
         }
     }

@@ -175,3 +175,58 @@ cmake -B build-nogui -DCMAKE_TOOLCHAIN_FILE=build-nogui/conan_toolchain.cmake \
 Without a mode flag such a binary runs `--headless`; `--tui` and the gRPC
 server/client work as usual. The Raspberry Pi 5 image (`plat/rpi5`, Yocto)
 cross-builds caneo this way with the Yocto SDK, see `plat/rpi5/README.md`.
+
+## Windows (native, MSVC)
+
+On Windows caneo is built without SocketCAN (`CANEO_SOCKETCAN=OFF`, the default
+on every non-Linux system). Local CAN channels, the interface setup (`ip link`,
+pkexec) and XCP on a local CAN channel are left out; the files
+`src/socket/NoSocketCAN.cpp` and `src/xcp/NoXcpCanTransport.cpp` take their place
+and report a channel of that kind as "not available". Everything else works:
+CAN channels of a caneo `--grpc_server` (block "gRPC SocketCAN", `grpc.enabled`
+is on by default there, or `--grpc_client=host:port`), XCP over such a channel,
+the ETH (UDP/protobuf) mode, Debug / DBC / PROTO, logging, flows, TUI.
+
+Requirements:
+
+* Visual Studio 2022 with the "Desktop development with C++" workload (tested with 17.6 / MSVC 14.36)
+* CMake ≥ 3.25, Python 3 + Conan 2 (`pip install conan`, then `conan profile detect`)
+
+In a "x64 Native Tools Command Prompt for VS 2022" (or PowerShell after `vcvars64.bat`):
+
+```powershell
+conan install . --output-folder=build-win --build=missing -s compiler.cppstd=17 -s compiler.runtime=static -s build_type=Release
+cmake -B build-win -G "Visual Studio 17 2022" -DCMAKE_TOOLCHAIN_FILE=build-win/conan_toolchain.cmake
+cmake --build build-win --config Release -- /m
+```
+
+The first `conan install` compiles gRPC, protobuf and boost from source and takes
+a long time (30–60 min). The binary is `build-win/Release/caneo.exe`; the tests run with
+`ctest --test-dir build-win -C Release`.
+
+`compiler.runtime=static` links the MSVC runtime into the exe (`/MT`; the conan toolchain
+sets `CMAKE_MSVC_RUNTIME_LIBRARY`, so caneo and the fetched ImGui use it too): `caneo.exe`
+is a single file that runs on any Windows 10 (1903+) / 11 x64 without the Visual C++
+Redistributable. Check with `dumpbin /dependents caneo.exe`: only Windows system DLLs
+(KERNEL32, USER32, WS2_32, OPENGL32, ...), no `MSVCP140` / `VCRUNTIME140`.
+The dependencies are compiled with C++17 (`compiler.cppstd=17`); caneo itself sets C++23 in CMake.
+
+Note: Conan's `install` also rewrites `CMakeUserPresets.json` in the repository root;
+undo that with `git checkout -- CMakeUserPresets.json`.
+
+If linking fails with an unresolved `_Thrd_sleep_for` (or another `_Thrd_*` / `__std_*`
+symbol), a prebuilt ConanCenter package was made with a newer MSVC than yours. Build that
+package locally, e.g. for ftxui: add `--build="ftxui/*"` to the `conan install` command.
+
+Platform differences: the per-user files (`recent_configs`, `recent_files`) live in
+`%APPDATA%\caneo`, `~` means `%USERPROFILE%`, "Save & Restart" starts a new process
+instead of `exec`, and the ETH mode stamps UDP packets with the time they are read
+(no kernel receive timestamp).
+
+### PEAK PCAN adapters (Windows)
+
+Install the [PEAK device driver setup](https://www.peak-system.com/support/software-information/software/device-driver-setup/)
+and select the PCAN-Basic API in it. caneo loads `PCANBasic.dll` at runtime, so nothing has to be shipped with
+`caneo.exe`, and it also runs on PCs without the driver (only PCAN channels are then unavailable).
+In Settings > Channels add the block "PCAN (PEAK)", tick the channels and connect Baudrate -> Decode -> Live / Log.
+On the command line: `caneo.exe --headless pcan_usb1:file.dbc` (500 kbit/s).

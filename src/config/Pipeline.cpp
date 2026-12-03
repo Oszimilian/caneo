@@ -6,7 +6,7 @@
 
 bool pipeline_is_device(const PipelineNodeSpec& n)
 {
-    return n.type == "hw_socketcan" || n.type == "virtual_socketcan" || n.type == "grpc_socketcan";
+    return n.type == "hw_socketcan" || n.type == "virtual_socketcan" || n.type == "grpc_socketcan" || n.type == "pcan";
 }
 
 int pipeline_in_ports(const PipelineNodeSpec& n)
@@ -70,7 +70,7 @@ PipelineSpec pipeline_from_interfaces(const Config& cfg)
             continue;
         }
         const bool vir = cfg.virtual_can || i.virtual_can;
-        auto& dev = add(vir ? "virtual_socketcan" : "hw_socketcan", 0, y);
+        auto& dev = add(i.pcan ? "pcan" : vir ? "virtual_socketcan" : "hw_socketcan", 0, y);
         dev.channels = {i.name};
         const int dev_id = dev.id;
         auto& bd = add("baudrate", DX, y);
@@ -116,6 +116,7 @@ void derive_interfaces(Config& cfg)
             ic.name = dev.channels[port];
             ic.live = ic.log = false;
             ic.virtual_can = dev.type == "virtual_socketcan";
+            ic.pcan        = dev.type == "pcan";
             if (remote && !ic.name.empty()) {
                 ic.grpc   = dev.address;
                 ic.remote = ic.name;
@@ -139,10 +140,11 @@ void derive_interfaces(Config& cfg)
                 connected = true;
                 if (n.type == "baudrate" && !baud_set && !remote) {   // remote: the server owns the bus
                     baud_set = true;
-                    ic.baudrate = n.virtual_can ? 0 : n.baudrate;
-                    if (n.virtual_can) ic.virtual_can = true;
+                    const bool vir = n.virtual_can && !ic.pcan;   // there is no virtual PCAN bus
+                    ic.baudrate = vir ? 0 : n.baudrate;
+                    if (vir) ic.virtual_can = true;
                     ic.fd            = n.fd;
-                    ic.data_baudrate = n.fd && !n.virtual_can ? n.data_baudrate : 0;
+                    ic.data_baudrate = n.fd && !vir ? n.data_baudrate : 0;
                 } else if (n.type == "decode" && !dbc_set && !n.dbc.empty()) {
                     dbc_set = true;
                     ic.dbc  = n.dbc;
@@ -168,6 +170,9 @@ void derive_interfaces(Config& cfg)
             for (auto& t : xcp)
                 if (t.interface == ic.name) {
                     t.fd     = ic.fd;
+                    t.pcan   = ic.pcan;
+                    t.baudrate      = ic.baudrate;
+                    t.data_baudrate = ic.data_baudrate;
                     t.grpc   = ic.grpc;
                     t.remote = ic.is_remote() ? ic.remote_name() : std::string{};
                 }

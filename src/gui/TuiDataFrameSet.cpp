@@ -100,7 +100,7 @@ void TuiDataFrameSet::create_single_action() {
     if (!model || model->messages().empty()) return;
     const int msg_idx = std::min(send_msg_cursor_, static_cast<int>(model->messages().size()) - 1);
     if (msg_idx < 0) return;
-    const SendMessage& msg = model->messages()[msg_idx];
+    const SendMsg& msg = model->messages()[msg_idx];
 
     action_handler_.add_action(std::make_unique<SingleAction>(
         action_handler_.io_ref(),
@@ -116,7 +116,7 @@ void TuiDataFrameSet::create_periodic_action(std::chrono::milliseconds period) {
     if (!model || model->messages().empty()) return;
     const int msg_idx = std::min(send_msg_cursor_, static_cast<int>(model->messages().size()) - 1);
     if (msg_idx < 0) return;
-    const SendMessage& msg = model->messages()[msg_idx];
+    const SendMsg& msg = model->messages()[msg_idx];
 
     action_handler_.add_action(std::make_unique<PeriodicAction>(
         action_handler_.io_ref(),
@@ -135,7 +135,7 @@ void TuiDataFrameSet::create_sin_action(double amplitude,
     if (!model || model->messages().empty()) return;
     const int msg_idx = std::min(send_msg_cursor_, static_cast<int>(model->messages().size()) - 1);
     if (msg_idx < 0) return;
-    const SendMessage& msg = model->messages()[msg_idx];
+    const SendMsg& msg = model->messages()[msg_idx];
 
     const int sig_count = static_cast<int>(msg.signals.size());
     if (sig_count == 0) return;
@@ -1476,7 +1476,7 @@ Element TuiDataFrameSet::render_sig_list(const SendModel& model) {
     const int   msg_idx = std::min(send_msg_cursor_, static_cast<int>(msgs.size()) - 1);
     if (msg_idx < 0) return text("(no message selected)") | dim;
 
-    const SendMessage& msg = msgs[msg_idx];
+    const SendMsg& msg = msgs[msg_idx];
     Element header = hbox({button("◀ zurück", [this] { nav_level_ = 2; }), text(" "),
                            text(std::format("0x{:03X}  {}", msg.id, msg.name)) | bold});
 
@@ -1642,7 +1642,7 @@ Element TuiDataFrameSet::render_action_signals(const ActionInfo& info) {
     const auto& msgs = model.messages();
 
     // find message by id
-    const SendMessage* msg_ptr = nullptr;
+    const SendMsg* msg_ptr = nullptr;
     int msg_idx = -1;
     for (int i = 0; i < static_cast<int>(msgs.size()); ++i) {
         if (msgs[i].id == info.msg_id) { msg_ptr = &msgs[i]; msg_idx = i; break; }
@@ -1650,7 +1650,7 @@ Element TuiDataFrameSet::render_action_signals(const ActionInfo& info) {
     if (!msg_ptr || msg_idx < 0)
         return vbox({back, text("Message nicht in DBC gefunden.") | dim | center});
 
-    const SendMessage& msg = *msg_ptr;
+    const SendMsg& msg = *msg_ptr;
     Element header = hbox({back, text(" "),
                            text(std::format("[{}] 0x{:03X}  {}  ({}, {}ms interval){}",
                                             info.interface, msg.id, msg.name, info.type_name,

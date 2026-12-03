@@ -972,12 +972,12 @@ void DebugView::default_view(PlotTab& tab)
 
 static bool views_differ(const DebugView::PlotTab::View& a, const DebugView::PlotTab::View& b)
 {
-    const auto far = [](double u, double v, double span) { return std::abs(u - v) > 1e-9 * std::max(span, 1e-12); };
-    if (far(a.x0, b.x0, a.x1 - a.x0) || far(a.x1, b.x1, a.x1 - a.x0)) return true;
+    const auto apart = [](double u, double v, double span) { return std::abs(u - v) > 1e-9 * std::max(span, 1e-12); };
+    if (apart(a.x0, b.x0, a.x1 - a.x0) || apart(a.x1, b.x1, a.x1 - a.x0)) return true;
     if (a.has_y && b.has_y && a.y.size() == b.y.size())
         for (std::size_t i = 0; i < a.y.size(); ++i)
-            if (far(a.y[i].first, b.y[i].first, a.y[i].second - a.y[i].first) ||
-                far(a.y[i].second, b.y[i].second, a.y[i].second - a.y[i].first))
+            if (apart(a.y[i].first, b.y[i].first, a.y[i].second - a.y[i].first) ||
+                apart(a.y[i].second, b.y[i].second, a.y[i].second - a.y[i].first))
                 return true;
     return false;
 }

@@ -1,4 +1,5 @@
 #include "RecentFiles.hpp"
+#include "compat/platform.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -13,9 +14,8 @@ constexpr std::size_t MAX_FILES = 200;
 
 fs::path store_path()
 {
-    if (const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x) return fs::path(x) / "caneo" / "recent_files";
-    if (const char* h = std::getenv("HOME"); h && *h) return fs::path(h) / ".config" / "caneo" / "recent_files";
-    return {};
+    const fs::path dir = platform::config_dir();
+    return dir.empty() ? fs::path{} : dir / "recent_files";
 }
 
 std::vector<std::string> read_all()

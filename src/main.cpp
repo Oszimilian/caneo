@@ -11,10 +11,79 @@
 #include "setup/InterfaceSetup.hpp"
 
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <stdexcept>
-#include <unistd.h>
+#include <string>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace {
+
+// Replaces the running caneo by a new one with `args` (args[0] = program name). Only returns on failure.
+[[noreturn]] void restart_process(const std::vector<std::string>& args)
+{
+#ifdef _WIN32
+    // No exec on Windows: start the new process, then end this one.
+    wchar_t exe[MAX_PATH * 4];
+    const DWORD n = GetModuleFileNameW(nullptr, exe, static_cast<DWORD>(std::size(exe)));
+    if (n == 0 || n >= std::size(exe)) {
+        std::println(stderr, "Restart failed: cannot determine the executable path");
+        std::exit(1);
+    }
+    // Command line with the quoting rules of CommandLineToArgvW (backslashes only special before '"')
+    std::string cmdline;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = i == 0 ? std::string("caneo") : args[i];
+        if (!cmdline.empty()) cmdline += ' ';
+        if (!a.empty() && a.find_first_of(" \t\"") == std::string::npos) {
+            cmdline += a;
+            continue;
+        }
+        cmdline += '"';
+        std::size_t backslashes = 0;
+        for (char c : a) {
+            if (c == '\\') { ++backslashes; continue; }
+            if (c == '"') cmdline.append(backslashes * 2 + 1, '\\');
+            else          cmdline.append(backslashes, '\\');
+            backslashes = 0;
+            cmdline += c;
+        }
+        cmdline.append(backslashes * 2, '\\');
+        cmdline += '"';
+    }
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, cmdline.c_str(), -1, nullptr, 0);
+    std::wstring wcmd(static_cast<std::size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, cmdline.c_str(), -1, wcmd.data(), wlen);
+
+    STARTUPINFOW        si{};
+    PROCESS_INFORMATION pi{};
+    si.cb = sizeof si;
+    if (!CreateProcessW(exe, wcmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        std::println(stderr, "Restart failed: CreateProcess error {}", GetLastError());
+        std::exit(1);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    std::exit(0);
+#else
+    std::vector<char*> argv_new;
+    for (const auto& a : args)
+        argv_new.push_back(const_cast<char*>(a.c_str()));
+    argv_new.push_back(nullptr);
+    execv("/proc/self/exe", argv_new.data());
+    std::println(stderr, "Restart failed: {}", std::strerror(errno));
+    std::exit(1);
+#endif
+}
+
+}   // namespace
 
 int main(int argc, char* argv[]) {
     AppConfig app;
@@ -88,14 +157,7 @@ int main(int argc, char* argv[]) {
     if (restart) {
         // Everything is shut down at this point (sockets closed, log flushed):
         // replace the process with a fresh caneo using the saved config.
-        const auto args = app.restart_args();
-        std::vector<char*> argv_new;
-        for (const auto& a : args)
-            argv_new.push_back(const_cast<char*>(a.c_str()));
-        argv_new.push_back(nullptr);
         std::println("Restarting with {}", app.config_path);
-        execv("/proc/self/exe", argv_new.data());
-        std::println(stderr, "Restart failed: {}", std::strerror(errno));
-        return 1;
+        restart_process(app.restart_args());
     }
 }

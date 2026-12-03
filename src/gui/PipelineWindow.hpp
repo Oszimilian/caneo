@@ -5,6 +5,7 @@
 #include "ImNodesPan.hpp"
 #include "Window.hpp"
 #include "setup/CanDevices.hpp"
+#include "pcan/PcanChannel.hpp"
 #include "grpc/RemoteInterfaces.hpp"
 
 #include <expected>
@@ -44,6 +45,7 @@ private:
     void set_channels(PipelineNodeSpec& n, std::vector<std::string> channels);
     PipelineNodeSpec* find(int id);
     void refresh_devices();
+    void render_pcan_node(PipelineNodeSpec& n);
     void render_grpc_node(PipelineNodeSpec& n);
     void query_remote(const PipelineNodeSpec& n);
 
@@ -72,6 +74,8 @@ private:
     float add_x_ = 0.0f, add_y_ = 0.0f;
 
     std::vector<CanDevice> devices_;
+    std::vector<pcan::ChannelInfo> pcan_channels_;   // refreshed with devices_ (Windows)
+    std::string                    pcan_error_;      // PCANBasic.dll missing
     double                 devices_time_ = -1.0;
 
     FileBrowser browser_;

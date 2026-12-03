@@ -10,7 +10,7 @@
 #include "logger/BlfReader.hpp"
 #include "logger/LogReader.hpp"
 #include "playback/PlaybackController.hpp"
-#include "socket/SocketCAN.hpp"
+#include "socket/LocalCan.hpp"
 
 #include <boost/asio.hpp>
 #include <map>
@@ -21,12 +21,12 @@
 
 void run_playback(const AppConfig& app) {
     boost::asio::io_context io;
-    std::vector<std::unique_ptr<SocketCAN>> sockets;
-    std::map<std::string, SocketCAN*> socket_map;
+    std::vector<std::unique_ptr<LocalCanSocket>> sockets;
+    std::map<std::string, LocalCanSocket*> socket_map;
 
     for (const auto& cfg : app.config.interfaces) {
         try {
-            auto& socket = sockets.emplace_back(std::make_unique<SocketCAN>(io, cfg.name));
+            auto& socket = sockets.emplace_back(open_local_can(io, cfg));
             socket_map[cfg.name] = socket.get();
         } catch (const std::exception& e) {
             std::println(stderr, "Warning: cannot open {}: {}", cfg.name, e.what());

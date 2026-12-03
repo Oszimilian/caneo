@@ -1,6 +1,8 @@
 #include "XcpMaster.hpp"
+#include "compat/platform.hpp"
 
 #include "XcpCanTransport.hpp"
+#include "XcpPcanTransport.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -75,8 +77,7 @@ double unit_seconds(int unit)
 std::string clock_string()
 {
     const std::time_t now = std::time(nullptr);
-    std::tm           tm{};
-    localtime_r(&now, &tm);
+    const std::tm tm = platform::local_time(now);
     char buf[16];
     std::strftime(buf, sizeof(buf), "%H:%M:%S", &tm);
     return buf;
@@ -415,9 +416,18 @@ void XcpMaster::do_connect()
 {
     if (transport_) do_disconnect(true);
     set_state(State::Connecting, "connecting...");
-    transport_ = transport_factory_
-                     ? transport_factory_(target_)
-                     : std::make_unique<XcpCanTransport>(target_.interface, target_.tx_id, target_.rx_id, target_.fd, target_.pad);
+    if (transport_factory_) {
+        transport_ = transport_factory_(target_);
+    } else if (target_.pcan) {
+        pcan::Settings s;
+        if (target_.baudrate > 0) s.baudrate = target_.baudrate;
+        s.fd = target_.fd;
+        if (target_.data_baudrate > 0) s.data_baudrate = target_.data_baudrate;
+        transport_ = std::make_unique<XcpPcanTransport>(target_.interface, target_.tx_id, target_.rx_id, target_.fd,
+                                                        target_.pad, s);
+    } else {
+        transport_ = std::make_unique<XcpCanTransport>(target_.interface, target_.tx_id, target_.rx_id, target_.fd, target_.pad);
+    }
     t0_ = rate_t_ = std::chrono::steady_clock::now();
     next_poll_   = t0_;
     ts_anchored_ = false;

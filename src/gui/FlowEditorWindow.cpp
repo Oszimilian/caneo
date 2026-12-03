@@ -57,7 +57,7 @@ constexpr TypeInfo TYPES[] = {
     { "csv",       "CSV Out",   IM_COL32( 90,  90,  95, 255) },
 };
 
-const TypeInfo& type_info(const std::string& type)
+const TypeInfo& block_type_info(const std::string& type)
 {
     for (const auto& t : TYPES)
         if (type == t.type) return t;
@@ -275,13 +275,13 @@ void FlowEditorWindow::add_node(const std::string& type, float x, float y)
     n.type = type == "lua_position" ? "lua" : type;
     n.x    = x;
     n.y    = y;
-    n.name = std::format("{} {}", type == "lua_position" ? "Position" : type_info(type).label, n.id);
+    n.name = std::format("{} {}", type == "lua_position" ? "Position" : block_type_info(type).label, n.id);
     if (type == "can_in" || type == "can_out") {
         for (const auto& i : backend_->interfaces())
             if (!eth::is_iface(i)) { n.interface = i; break; }
-        n.name = type_info(type).label;
+        n.name = block_type_info(type).label;
     } else if (type == "udp_in" || type == "udp_out") {
-        n.name = type_info(type).label;   // stream + message are chosen in the block
+        n.name = block_type_info(type).label;   // stream + message are chosen in the block
     } else if (type == "lua") {
         n.code = Flow::LUA_TEMPLATE;
     } else if (type == "lua_position") {
@@ -813,7 +813,7 @@ void FlowEditorWindow::render_plot_popup()
 void FlowEditorWindow::render_node(FlowNodeSpec& node, std::size_t idx, const FlowState::Values* live)
 {
     const float em = ImGui::GetFontSize();
-    const auto& ti = type_info(node.type);
+    const auto& ti = block_type_info(node.type);
 
     ImNodes::PushColorStyle(ImNodesCol_TitleBar, ti.color);
     ImNodes::PushColorStyle(ImNodesCol_TitleBarHovered, ti.color + IM_COL32(25, 25, 25, 0));

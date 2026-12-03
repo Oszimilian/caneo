@@ -5,6 +5,7 @@
 #include "BlfWriter.hpp"
 #include "McapReader.hpp"
 #include "compat/print.hpp"
+#include "compat/platform.hpp"
 
 #include <chrono>
 #include <cstring>
@@ -48,7 +49,7 @@ static uint64_t systemtime_to_ns(const uint8_t* p)
     const uint16_t ms = get_le<uint16_t>(p + 14);
     if (tm.tm_year < 70)
         return 0;   // unset
-    const std::time_t secs = timegm(&tm);
+    const std::time_t secs = platform::utc_to_time_t(tm);
     return static_cast<uint64_t>(secs) * 1'000'000'000ULL + ms * 1'000'000ULL;
 }
 

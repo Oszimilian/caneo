@@ -16,7 +16,7 @@ SendModel::SendModel(const std::string& dbc_path) {
         throw std::runtime_error("Cannot parse DBC: " + dbc_path);
 
     for (const dbcppp::IMessage& msg : network_->Messages()) {
-        SendMessage sm;
+        SendMsg sm;
         sm.id   = msg.Id();
         sm.name = msg.Name();
         sm.dlc  = msg.MessageSize();
@@ -36,7 +36,7 @@ SendModel::SendModel(const std::string& dbc_path) {
         });
         messages_.push_back(std::move(sm));
     }
-    std::ranges::sort(messages_, {}, &SendMessage::id);
+    std::ranges::sort(messages_, {}, &SendMsg::id);
 }
 
 void SendModel::set_value(std::size_t msg_idx, std::size_t sig_idx, double value) {
@@ -51,7 +51,7 @@ std::vector<uint8_t> SendModel::encode(std::size_t msg_idx) const {
 }
 
 std::vector<uint8_t> SendModel::encode_values(std::size_t msg_idx, std::span<const double> values) const {
-    const SendMessage& sm = messages_[msg_idx];
+    const SendMsg& sm = messages_[msg_idx];
     std::vector<uint8_t> data(sm.dlc, 0);
     using EVT = dbcppp::ISignal::EExtendedValueType;
     for (std::size_t i = 0; i < sm.signals.size() && i < values.size(); ++i) {

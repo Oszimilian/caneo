@@ -1,4 +1,5 @@
 #include "BlfWriter.hpp"
+#include "compat/platform.hpp"
 #include "BlfFormat.hpp"
 
 #include <chrono>
@@ -162,8 +163,7 @@ static void put_systemtime(std::vector<uint8_t>& out, uint64_t unix_ns)
         return;
     }
     const std::time_t secs = static_cast<std::time_t>(unix_ns / 1'000'000'000);
-    std::tm tm{};
-    gmtime_r(&secs, &tm);
+    const std::tm tm = platform::utc_time(secs);
     put_le<uint16_t>(out, static_cast<uint16_t>(tm.tm_year + 1900));
     put_le<uint16_t>(out, static_cast<uint16_t>(tm.tm_mon + 1));
     put_le<uint16_t>(out, static_cast<uint16_t>(tm.tm_wday));

@@ -2,6 +2,7 @@
 
 #include "config/Pipeline.hpp"
 #include "setup/CanDevices.hpp"
+#include "compat/platform.hpp"
 
 #include <algorithm>
 #include <array>
@@ -27,6 +28,7 @@ constexpr TypeInfo TYPES[] = {
     { "hw_socketcan",      "Hardware SocketCAN", IM_COL32(180, 100,  30, 255) },
     { "virtual_socketcan", "Virtual SocketCAN",  IM_COL32(150, 120,  30, 255) },
     { "grpc_socketcan",    "gRPC SocketCAN",     IM_COL32( 30, 130, 140, 255) },
+    { "pcan",              "PCAN (PEAK)",        IM_COL32(180,  60,  40, 255) },
     { "baudrate",          "Baudrate",           IM_COL32( 40,  90, 160, 255) },
     { "decode",            "Decode (DBC)",       IM_COL32(120,  60, 150, 255) },
     { "xcp",               "XCP master",         IM_COL32(170,  50,  70, 255) },
@@ -34,7 +36,7 @@ constexpr TypeInfo TYPES[] = {
     { "log",               "Log",                IM_COL32( 90,  90,  95, 255) },
 };
 
-const TypeInfo& type_info(const std::string& t)
+const TypeInfo& block_type_info(const std::string& t)
 {
     for (const auto& i : TYPES)
         if (t == i.type) return i;
@@ -96,6 +98,11 @@ void PipelineWindow::refresh_devices()
     if (devices_time_ >= 0.0 && ImGui::GetTime() - devices_time_ < 2.0) return;
     devices_time_ = ImGui::GetTime();
     devices_      = detect_can_devices();
+    if constexpr (!platform::has_socketcan) {
+        pcan_error_.clear();
+        pcan::available(&pcan_error_);
+        pcan_channels_ = pcan::list_channels();
+    }
 }
 
 PipelineNodeSpec* PipelineWindow::find(int id)
@@ -149,6 +156,10 @@ void PipelineWindow::add_node(const std::string& type, float x, float y)
         if (n.channels.empty())
             for (int i = 0;; ++i)
                 if (const std::string name = std::format("can{}", i); !used(name)) { n.channels = {name}; break; }
+    } else if (type == "pcan") {
+        refresh_devices();
+        for (const auto& c : pcan_channels_)   // all channels no other block has
+            if (!used(c.name)) n.channels.push_back(c.name);
     } else if (type == "grpc_socketcan") {
         // address: default of PipelineNodeSpec; the channels come from the server (query_remote, all selected)
     } else if (type == "log") {
@@ -158,18 +169,23 @@ void PipelineWindow::add_node(const std::string& type, float x, float y)
         n.name = count == 0 ? "ECU" : std::format("ECU {}", count + 1);
     }
     p.nodes.push_back(std::move(n));
+    positions_dirty_ = true;   // place the new block at (x, y) in the next frame
 }
 
 // Blocks grouped by role: inputs (devices), processing, outputs.
 void PipelineWindow::render_block_menu()
 {
     const auto item = [&](const char* type) {
-        const auto& ti = type_info(type);
+        const auto& ti = block_type_info(type);
         if (ImGui::MenuItem(ti.label)) add_node(type, add_x_, add_y_);
     };
     ImGui::TextDisabled("Inputs");
-    item("hw_socketcan");
-    item("virtual_socketcan");
+    if constexpr (platform::has_socketcan) {
+        item("hw_socketcan");
+        item("virtual_socketcan");
+    } else {
+        item("pcan");
+    }
     if (state_.config().grpc.enabled)
         item("grpc_socketcan");
     else
@@ -208,6 +224,41 @@ void PipelineWindow::query_remote(const PipelineNodeSpec& n)
     q.address = n.address;
     q.result.reset();
     q.pending = std::async(std::launch::async, [addr = n.address] { return list_remote_interfaces(addr); });
+}
+
+// PCAN-Basic: one checkbox per channel the driver sees; selected channels that are gone stay listed.
+void PipelineWindow::render_pcan_node(PipelineNodeSpec& n)
+{
+    refresh_devices();
+    if (!pcan_error_.empty()) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 17);
+        ImGui::TextColored(COL_ERROR, "%s", pcan_error_.c_str());
+        ImGui::PopTextWrapPos();
+        return;
+    }
+    if (pcan_channels_.empty()) ImGui::TextDisabled("no PCAN channel connected");
+
+    std::vector<std::string> names;
+    for (const auto& c : pcan_channels_) names.push_back(c.name);
+    for (const auto& c : n.channels)
+        if (!std::ranges::contains(names, c)) names.push_back(c);
+
+    for (const auto& name : names) {
+        const auto info = std::ranges::find(pcan_channels_, name, &pcan::ChannelInfo::name);
+        bool on = std::ranges::contains(n.channels, name);
+        if (ImGui::Checkbox(name.c_str(), &on)) {
+            std::vector<std::string> ch;
+            for (const auto& o : names)
+                if (o == name ? on : std::ranges::contains(n.channels, o)) ch.push_back(o);
+            set_channels(n, std::move(ch));
+        }
+        ImGui::SameLine();
+        if (info == pcan_channels_.end())
+            ImGui::TextColored(COL_ERROR, "not connected");
+        else
+            ImGui::TextDisabled("%s%s%s", info->device.c_str(), info->fd_capable ? ", FD" : "",
+                                info->occupied ? ", in use" : "");
+    }
 }
 
 // gRPC SocketCAN: server address, local name prefix, channel selection from ListInterfaces.
@@ -292,7 +343,7 @@ void PipelineWindow::render_grpc_node(PipelineNodeSpec& n)
 void PipelineWindow::render_node(PipelineNodeSpec& n)
 {
     const float em = ImGui::GetFontSize();
-    const auto& ti = type_info(n.type);
+    const auto& ti = block_type_info(n.type);
     const bool is_hw = n.type == "hw_socketcan", is_virtual = n.type == "virtual_socketcan";
 
     ImNodes::PushColorStyle(ImNodesCol_TitleBar, ti.color);
@@ -334,6 +385,7 @@ void PipelineWindow::render_node(PipelineNodeSpec& n)
     }
 
     if (n.type == "grpc_socketcan") render_grpc_node(n);
+    if (n.type == "pcan") render_pcan_node(n);
 
     const bool editable = is_virtual || (is_hw && n.device.empty());
     if (editable) {
@@ -498,6 +550,11 @@ void PipelineWindow::render_node(PipelineNodeSpec& n)
             ImNodes::EndOutputAttribute();
             continue;
         }
+        if (n.type == "pcan") {
+            ImGui::TextUnformatted(n.channels[static_cast<std::size_t>(p)].c_str());
+            ImNodes::EndOutputAttribute();
+            continue;
+        }
         if (!is_hw && !is_virtual) {   // baudrate / decode: one plain output
             ImGui::TextUnformatted("out");
             ImNodes::EndOutputAttribute();
@@ -567,8 +624,8 @@ void PipelineWindow::render_contents()
     if (ImGui::Button("+ Block"))
         ImGui::OpenPopup("##add_toolbar");
     if (ImGui::BeginPopup("##add_toolbar")) {
-        add_x_ = 40.0f + 30.0f * static_cast<float>(p.nodes.size() % 8);
-        add_y_ = 40.0f + 30.0f * static_cast<float>(p.nodes.size() % 8);
+        add_x_ = (40.0f - ImNodes::EditorContextGetPanning().x) / zoom_.zoom + 30.0f * static_cast<float>(p.nodes.size() % 8);
+        add_y_ = (40.0f - ImNodes::EditorContextGetPanning().y) / zoom_.zoom + 30.0f * static_cast<float>(p.nodes.size() % 8);
         render_block_menu();
         ImGui::EndPopup();
     }

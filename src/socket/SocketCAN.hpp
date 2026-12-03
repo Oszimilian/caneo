@@ -1,17 +1,18 @@
 #pragma once
 
-#include "Socket.hpp"
+#include "LocalCanSocket.hpp"
 
 #include <boost/asio.hpp>
 #include <chrono>
 #include <optional>
 #include <format>
-#include <linux/can.h>
 #include <ostream>
 #include <sstream>
 #include <string>
 
-class SocketCAN : public Socket {
+// Without SocketCAN (CANEO_HAS_SOCKETCAN=0, e.g. Windows) the class exists, but its constructor throws
+// (src/socket/NoSocketCAN.cpp): callers report the channel as not available. Use gRPC channels there.
+class SocketCAN : public LocalCanSocket {
 public:
     SocketCAN(boost::asio::io_context& io, std::string interface);
     ~SocketCAN() override;
@@ -22,7 +23,7 @@ public:
     const std::string& interface() const;
     // Frames with more than 8 bytes (or fd = true) go out as CAN FD frames (with BRS); the length is padded to
     // the next valid CAN FD length.
-    void send(uint64_t id, const std::vector<uint8_t>& data, bool fd = false);
+    void send(uint64_t id, const std::vector<uint8_t>& data, bool fd = false) override;
     bool fd_enabled() const { return fd_enabled_; }
 
     friend std::ostream& operator<<(std::ostream& os, const SocketCAN& socket);
@@ -34,7 +35,9 @@ private:
     bool readFrame();
 
     boost::asio::io_context& io_;
+#if CANEO_HAS_SOCKETCAN
     boost::asio::posix::stream_descriptor descriptor_;
+#endif
     std::string interface_;
     bool fd_enabled_ = false;   // CAN_RAW_FD_FRAMES accepted
     // Hardware timestamps run on the adapter's / driver's own clock (peak_usb: CLOCK_MONOTONIC, i.e. time

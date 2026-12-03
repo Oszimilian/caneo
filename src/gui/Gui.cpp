@@ -1,4 +1,5 @@
 #include "Gui.hpp"
+#include "compat/platform.hpp"
 
 #include "DebugView.hpp"
 #include "EthMessagesWindow.hpp"
@@ -361,9 +362,7 @@ void Gui::render_log_dialog()
                 log_controller_->start(log_path_);   // extension(s) set by the format
                 if (remember_dir_) {
                     std::string dir = fs::path(log_path_).parent_path().string();
-                    // keep ~ short and portable
-                    if (const char* home = std::getenv("HOME"); home && dir.starts_with(std::string(home) + "/"))
-                        dir = "~/" + dir.substr(std::string(home).size() + 1);
+                    dir = platform::shorten_home(dir);   // keep ~ short and portable
                     state_.config().log_file_path = dir.empty() ? "." : dir;
                 }
             } else {
