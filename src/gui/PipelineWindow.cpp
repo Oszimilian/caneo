@@ -29,6 +29,7 @@ constexpr TypeInfo TYPES[] = {
     { "virtual_socketcan", "Virtual SocketCAN",  IM_COL32(150, 120,  30, 255) },
     { "grpc_socketcan",    "gRPC SocketCAN",     IM_COL32( 30, 130, 140, 255) },
     { "pcan",              "PCAN (PEAK)",        IM_COL32(180,  60,  40, 255) },
+    { "vector",            "Vector (XL)",        IM_COL32(170,  40,  60, 255) },
     { "baudrate",          "Baudrate",           IM_COL32( 40,  90, 160, 255) },
     { "decode",            "Decode (DBC)",       IM_COL32(120,  60, 150, 255) },
     { "xcp",               "XCP master",         IM_COL32(170,  50,  70, 255) },
@@ -102,6 +103,9 @@ void PipelineWindow::refresh_devices()
         pcan_error_.clear();
         pcan::available(&pcan_error_);
         pcan_channels_ = pcan::list_channels();
+        vector_error_.clear();
+        vxl::available(&vector_error_);
+        vector_channels_ = vxl::list_channels();
     }
 }
 
@@ -160,6 +164,10 @@ void PipelineWindow::add_node(const std::string& type, float x, float y)
         refresh_devices();
         for (const auto& c : pcan_channels_)   // all channels no other block has
             if (!used(c.name)) n.channels.push_back(c.name);
+    } else if (type == "vector") {
+        refresh_devices();
+        for (const auto& c : vector_channels_)   // all hardware channels no other block has (virtual ones: tick them)
+            if (!used(c.name) && !c.name.starts_with("vector_virtual")) n.channels.push_back(c.name);
     } else if (type == "grpc_socketcan") {
         // address: default of PipelineNodeSpec; the channels come from the server (query_remote, all selected)
     } else if (type == "log") {
@@ -185,6 +193,7 @@ void PipelineWindow::render_block_menu()
         item("virtual_socketcan");
     } else {
         item("pcan");
+        item("vector");
     }
     if (state_.config().grpc.enabled)
         item("grpc_socketcan");
@@ -258,6 +267,43 @@ void PipelineWindow::render_pcan_node(PipelineNodeSpec& n)
         else
             ImGui::TextDisabled("%s%s%s", info->device.c_str(), info->fd_capable ? ", FD" : "",
                                 info->occupied ? ", in use" : "");
+    }
+}
+
+// Vector XL: one checkbox per CAN channel the driver sees; selected channels that are gone stay listed.
+void PipelineWindow::render_vector_node(PipelineNodeSpec& n)
+{
+    refresh_devices();
+    if (!vector_error_.empty()) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 17);
+        ImGui::TextColored(COL_ERROR, "%s", vector_error_.c_str());
+        ImGui::PopTextWrapPos();
+        return;
+    }
+    if (vector_channels_.empty()) ImGui::TextDisabled("no Vector channel connected");
+
+    std::vector<std::string> names;
+    for (const auto& c : vector_channels_) names.push_back(c.name);
+    for (const auto& c : n.channels)
+        if (!std::ranges::contains(names, c)) names.push_back(c);
+
+    for (const auto& name : names) {
+        const auto info = std::ranges::find(vector_channels_, name, &vxl::ChannelInfo::name);
+        bool on = std::ranges::contains(n.channels, name);
+        if (ImGui::Checkbox(name.c_str(), &on)) {
+            std::vector<std::string> ch;
+            for (const auto& o : names)
+                if (o == name ? on : std::ranges::contains(n.channels, o)) ch.push_back(o);
+            set_channels(n, std::move(ch));
+        }
+        ImGui::SameLine();
+        if (info == vector_channels_.end()) {
+            ImGui::TextColored(COL_ERROR, "not connected");
+            continue;
+        }
+        ImGui::TextDisabled("%s%s%s", info->device.c_str(), info->fd_capable ? ", FD" : "", info->on_bus ? ", on bus" : "");
+        if (ImGui::IsItemHovered() && !info->transceiver.empty())
+            ImGui::SetTooltip("%s\nserial %u", info->transceiver.c_str(), info->serial);
     }
 }
 
@@ -386,6 +432,7 @@ void PipelineWindow::render_node(PipelineNodeSpec& n)
 
     if (n.type == "grpc_socketcan") render_grpc_node(n);
     if (n.type == "pcan") render_pcan_node(n);
+    if (n.type == "vector") render_vector_node(n);
 
     const bool editable = is_virtual || (is_hw && n.device.empty());
     if (editable) {
@@ -550,7 +597,7 @@ void PipelineWindow::render_node(PipelineNodeSpec& n)
             ImNodes::EndOutputAttribute();
             continue;
         }
-        if (n.type == "pcan") {
+        if (n.type == "pcan" || n.type == "vector") {
             ImGui::TextUnformatted(n.channels[static_cast<std::size_t>(p)].c_str());
             ImNodes::EndOutputAttribute();
             continue;

@@ -105,8 +105,25 @@ A CAN bus visualization and send tool written in C++23.
 - `pcan::Channel` = one initialisation per channel and process, shared (`weak_ptr` registry): own reader thread (receive event),
   listeners; `send()` hands own frames to the listeners (echo). Users: `SocketPcan` (posts to io), `XcpPcanTransport`
   (`XcpTargetConfig::pcan` + bit rates, chosen in `XcpMaster`). "Reset HW" / `ResetInterfaces` = `pcan::reset_channel()`
-- Local channels are opened via `open_local_can()` (`src/socket/LocalCan.*`) -> `LocalCanSocket` (SocketCAN / SocketPcan)
+- Local channels are opened via `open_local_can()` (`src/socket/LocalCan.*`) -> `LocalCanSocket` (SocketCAN / SocketPcan / SocketVector)
 - Test without hardware: `caneo_pcan_test` (names, timing), `tests/data/pcan.yaml`
+
+## Vector on Windows (`src/vector/`)
+- Vector interfaces (VN16xx ...) through the XL Driver Library: `vxlapi64.dll` (Vector Driver Setup, free for Vector hardware,
+  no CANoe license) loaded at runtime; API types / layouts declared in `VectorChannel.cpp` (from python-can's xlclass.py, sizes
+  checked with `static_assert`, calls get zeroed slack (`Padded<T>`) for newer drivers). Non-Windows: stubs (no Linux driver;
+  Linux reaches Vector hardware through a Windows `caneo --grpc_server`)
+- Pipeline block `vector` (offered when `!platform::has_socketcan`), channels named `<device>_<serial>_ch<n>` (`vxl::channel_name()`,
+  `VectorNames.cpp`; driver virtual channels `vector_virtual_ch1/2`) -> `InterfaceConfig::vector` / `XcpTargetConfig::vector`;
+  `uses_vector()` (also a Vector name on a build without SocketCAN)
+- `vxl::Channel` = same shape as `pcan::Channel` (shared per process, reader thread on the notification event, listeners): one port
+  per channel, classic = interface V3 (`xlReceive` / `xlCanTransmit`, `xlCanSetChannelBitrate`), FD = V4 (`xlCanReceive` /
+  `xlCanTransmitEx`, `xlCanFdSetConfiguration` with `bit_timing()` of `src/setup/BitTiming.*`, shared with PCAN). Without init
+  access (CANoe owns the channel) it runs with the other application's bit rate. Own frames come back as TX receipts (hardware
+  timestamp, `xlCanSetChannelMode`). Users: `SocketVector`, `XcpVectorTransport`; "Reset HW" = `vxl::reset_channel()` (deactivate +
+  activate)
+- Test without hardware: `caneo_vector_test` (names, timing), `tests/data/vector.yaml`; the Windows part can be syntax-checked with
+  MinGW (`x86_64-w64-mingw32-g++-posix -fsyntax-only`)
 
 ## CAN FD
 - `InterfaceConfig::fd` / `data_baudrate`; `plan_setup()`: `ip link set X type can bitrate B dbitrate D fd on` (reconfigures an

@@ -46,7 +46,7 @@ std::vector<std::string> plan_setup(const Config& cfg, std::vector<std::string>*
 {
     if (warnings)
         for (const auto& ic : cfg.interfaces)
-            if (!ic.is_remote() && !uses_pcan(ic)) warnings->push_back(std::format("{}: local SocketCAN channel not available", ic.name));
+            if (!ic.is_remote() && !uses_pcan(ic) && !uses_vector(ic)) warnings->push_back(std::format("{}: local SocketCAN channel not available", ic.name));
     return {};
 }
 

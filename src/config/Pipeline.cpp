@@ -6,7 +6,8 @@
 
 bool pipeline_is_device(const PipelineNodeSpec& n)
 {
-    return n.type == "hw_socketcan" || n.type == "virtual_socketcan" || n.type == "grpc_socketcan" || n.type == "pcan";
+    return n.type == "hw_socketcan" || n.type == "virtual_socketcan" || n.type == "grpc_socketcan" || n.type == "pcan" ||
+           n.type == "vector";
 }
 
 int pipeline_in_ports(const PipelineNodeSpec& n)
@@ -70,7 +71,7 @@ PipelineSpec pipeline_from_interfaces(const Config& cfg)
             continue;
         }
         const bool vir = cfg.virtual_can || i.virtual_can;
-        auto& dev = add(i.pcan ? "pcan" : vir ? "virtual_socketcan" : "hw_socketcan", 0, y);
+        auto& dev = add(i.pcan ? "pcan" : i.vector ? "vector" : vir ? "virtual_socketcan" : "hw_socketcan", 0, y);
         dev.channels = {i.name};
         const int dev_id = dev.id;
         auto& bd = add("baudrate", DX, y);
@@ -117,6 +118,7 @@ void derive_interfaces(Config& cfg)
             ic.live = ic.log = false;
             ic.virtual_can = dev.type == "virtual_socketcan";
             ic.pcan        = dev.type == "pcan";
+            ic.vector      = dev.type == "vector";
             if (remote && !ic.name.empty()) {
                 ic.grpc   = dev.address;
                 ic.remote = ic.name;
@@ -140,7 +142,7 @@ void derive_interfaces(Config& cfg)
                 connected = true;
                 if (n.type == "baudrate" && !baud_set && !remote) {   // remote: the server owns the bus
                     baud_set = true;
-                    const bool vir = n.virtual_can && !ic.pcan;   // there is no virtual PCAN bus
+                    const bool vir = n.virtual_can && !ic.pcan && !ic.vector;   // no vcan for adapters (Vector: own virtual channels)
                     ic.baudrate = vir ? 0 : n.baudrate;
                     if (vir) ic.virtual_can = true;
                     ic.fd            = n.fd;
@@ -171,6 +173,7 @@ void derive_interfaces(Config& cfg)
                 if (t.interface == ic.name) {
                     t.fd     = ic.fd;
                     t.pcan   = ic.pcan;
+                    t.vector = ic.vector;
                     t.baudrate      = ic.baudrate;
                     t.data_baudrate = ic.data_baudrate;
                     t.grpc   = ic.grpc;

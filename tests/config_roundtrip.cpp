@@ -4,6 +4,7 @@
 //   caneo_config_test <config.yaml> <output.yaml>
 #include "config/Config.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <format>
 #include <string>
@@ -47,6 +48,20 @@ int main(int argc, char* argv[])
     for (std::size_t i = 0; i < a.interfaces.size() && i < b.interfaces.size(); ++i)
         check(a.interfaces[i].actions == b.interfaces[i].actions,
               std::format("actions of {}", a.interfaces[i].name));
+    // adapter channels (PCAN-Basic / Vector XL) are derived with their flag, XCP targets on them too
+    for (const auto& n : a.pipeline.nodes) {
+        if (n.type != "pcan" && n.type != "vector") continue;
+        for (const auto& ch : n.channels) {
+            const auto it = std::ranges::find(a.interfaces, ch, &InterfaceConfig::name);
+            if (it == a.interfaces.end()) continue;   // not connected
+            check(n.type == "pcan" ? it->pcan && !it->vector : it->vector && !it->pcan, std::format("adapter flag of {}", ch));
+            check(!it->virtual_can, std::format("{} is no vcan", ch));
+            for (const auto& t : a.xcp_targets)
+                if (t.interface == ch)
+                    check(t.pcan == it->pcan && t.vector == it->vector && t.baudrate == it->baudrate,
+                          std::format("XCP target on {}", ch));
+        }
+    }
     for (std::size_t i = 0; i < a.graphs.size() && i < b.graphs.size(); ++i) {
         check(a.graphs[i].name == b.graphs[i].name, "graph name");
         check(a.graphs[i].signals.size() == b.graphs[i].signals.size(), "graph signals");

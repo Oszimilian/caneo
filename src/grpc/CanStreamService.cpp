@@ -2,6 +2,7 @@
 #include "logger/LogController.hpp"
 #include "setup/InterfaceSetup.hpp"
 #include "pcan/PcanChannel.hpp"
+#include "vector/VectorChannel.hpp"
 #include "socket/LocalCan.hpp"
 #include "compat/print.hpp"
 
@@ -149,6 +150,9 @@ grpc::Status CanStreamService::ListInterfaces(grpc::ServerContext*,
         if (uses_pcan(i)) {
             const auto present = pcan::list_channels();
             state = std::ranges::contains(present, i.name, &pcan::ChannelInfo::name) ? "up" : "missing";
+        } else if (uses_vector(i)) {
+            const auto present = vxl::list_channels();
+            state = std::ranges::contains(present, i.name, &vxl::ChannelInfo::name) ? "up" : "missing";
         } else if (std::ifstream f("/sys/class/net/" + i.name + "/operstate"); !(f >> state)) {
             state = "missing";
         }
@@ -160,12 +164,12 @@ grpc::Status CanStreamService::ListInterfaces(grpc::ServerContext*,
 grpc::Status CanStreamService::ResetInterfaces(grpc::ServerContext*,
                                                const caneo::ResetRequest* req,
                                                caneo::ResetResult* result) {
-    std::vector<std::string> names, pcan_names, errors;
+    std::vector<std::string> names, pcan_names, vector_names, errors;
     {
         std::lock_guard lock(interfaces_mutex_);
         for (const auto& i : interfaces_)
             if (req->interfaces().empty() || std::ranges::contains(req->interfaces(), i.name))
-                (uses_pcan(i) ? pcan_names : names).push_back(i.name);
+                (uses_pcan(i) ? pcan_names : uses_vector(i) ? vector_names : names).push_back(i.name);
         for (const auto& want : req->interfaces())
             if (std::ranges::none_of(interfaces_, [&](const auto& i) { return i.name == want; }))
                 errors.push_back(want + ": not a channel of this server");
@@ -173,8 +177,10 @@ grpc::Status CanStreamService::ResetInterfaces(grpc::ServerContext*,
     std::string err = reset_interfaces(names, /*allow_privileged=*/false);
     for (const auto& name : pcan_names)
         if (auto e = pcan::reset_channel(name); !e.empty()) errors.push_back(e);
+    for (const auto& name : vector_names)
+        if (auto e = vxl::reset_channel(name); !e.empty()) errors.push_back(e);
     for (const auto& e : errors) err += (err.empty() ? "" : "; ") + e;
-    std::println("gRPC: reset {} channel(s){}", names.size() + pcan_names.size(), err.empty() ? "" : " - " + err);
+    std::println("gRPC: reset {} channel(s){}", names.size() + pcan_names.size() + vector_names.size(), err.empty() ? "" : " - " + err);
     result->set_ok(err.empty());
     result->set_error(err);
     return grpc::Status::OK;

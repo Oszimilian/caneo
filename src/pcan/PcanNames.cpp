@@ -1,6 +1,7 @@
 // Platform independent part of pcan::: channel names and bit timing.
 
 #include "PcanChannel.hpp"
+#include "setup/BitTiming.hpp"
 
 #include <algorithm>
 #include <array>
@@ -20,26 +21,6 @@ constexpr std::array<Bus, 3> BUSES = {{
 }};
 
 uint16_t handle_of(const Bus& bus, unsigned n) { return static_cast<uint16_t>((n <= 8 ? bus.low : bus.high) + n); }
-
-// Bit timing of one phase on the 80 MHz clock: prescaler, segments, jump width. Sample point as the Linux
-// default (CiA): above 800 kbit/s 75 %, above 500 kbit/s 80 %, else 87.5 %, so both ends of a bus agree.
-struct Timing { uint32_t brp, tseg1, tseg2, sjw; };
-
-std::optional<Timing> timing(uint32_t rate, uint32_t max_tseg1, uint32_t max_tseg2)
-{
-    constexpr uint64_t CLOCK = 80'000'000;
-    if (rate == 0) return std::nullopt;
-    const uint32_t sample_permille = rate > 800'000 ? 750 : rate > 500'000 ? 800 : 875;
-    for (uint32_t brp = 1; brp <= 1024; ++brp) {
-        if (CLOCK % (static_cast<uint64_t>(brp) * rate) != 0) continue;
-        const auto tq = static_cast<uint32_t>(CLOCK / (static_cast<uint64_t>(brp) * rate));   // 1 (sync) + tseg1 + tseg2
-        if (tq < 5) break;
-        const uint32_t tseg2 = std::max(1u, (tq * (1000 - sample_permille) + 500) / 1000);
-        const uint32_t tseg1 = tq - 1 - tseg2;
-        if (tseg1 >= 1 && tseg1 <= max_tseg1 && tseg2 <= max_tseg2) return Timing{brp, tseg1, tseg2, tseg2};
-    }
-    return std::nullopt;
-}
 
 }   // namespace
 
@@ -67,8 +48,8 @@ std::string channel_name(uint16_t handle)
 
 std::optional<std::string> fd_bitrate_string(uint32_t nominal, uint32_t data)
 {
-    const auto n = timing(nominal, 256, 128);
-    const auto d = timing(data, 32, 16);
+    const auto n = bit_timing(nominal, 256, 128);
+    const auto d = bit_timing(data, 32, 16);
     if (!n || !d) return std::nullopt;
     return std::format("f_clock=80000000,nom_brp={},nom_tseg1={},nom_tseg2={},nom_sjw={},"
                        "data_brp={},data_tseg1={},data_tseg2={},data_sjw={}",

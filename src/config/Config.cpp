@@ -33,7 +33,7 @@ bool Config::same_channels(const Config& other) const {
         if (a.name != b.name || a.dbc != b.dbc || a.baudrate != b.baudrate || a.fd != b.fd ||
             a.data_baudrate != b.data_baudrate ||
             a.virtual_can != b.virtual_can || a.live != b.live || a.log != b.log ||
-            a.grpc != b.grpc || a.remote != b.remote || a.pcan != b.pcan)
+            a.grpc != b.grpc || a.remote != b.remote || a.pcan != b.pcan || a.vector != b.vector)
             return false;
     }
     return logging.format == other.logging.format;
@@ -296,7 +296,7 @@ static void emit_pipeline(YAML::Emitter& out, const PipelineSpec& p, const char*
         out << YAML::Key << "type" << YAML::Value << n.type;
         if (!n.name.empty()) out << YAML::Key << "name" << YAML::Value << n.name;
         out << YAML::Key << "x" << YAML::Value << n.x << YAML::Key << "y" << YAML::Value << n.y;
-        if (n.type == "hw_socketcan" || n.type == "virtual_socketcan" || n.type == "pcan") {
+        if (n.type == "hw_socketcan" || n.type == "virtual_socketcan" || n.type == "pcan" || n.type == "vector") {
             if (!n.device.empty()) out << YAML::Key << "device" << YAML::Value << n.device;
             out << YAML::Key << "channels" << YAML::Value << YAML::Flow << YAML::BeginSeq;
             for (const auto& c : n.channels) out << c;
@@ -445,6 +445,7 @@ static Config parse_config(const YAML::Node& root) {
                 cfg.grpc        = get_or<std::string>(entry.second, "grpc", "");
                 cfg.remote      = get_or<std::string>(entry.second, "remote", "");
                 cfg.pcan        = get_or<bool>(entry.second, "pcan", false);
+                cfg.vector      = get_or<bool>(entry.second, "vector", false);
                 if (entry.second["actions"])
                     cfg.actions = parse_actions(entry.second["actions"], cfg.name);
             }
@@ -614,6 +615,7 @@ std::string config_to_yaml(const Config& config) {
         }
         if (iface.virtual_can) out << YAML::Key << "virtual" << YAML::Value << true;
         if (iface.pcan)        out << YAML::Key << "pcan" << YAML::Value << true;
+        if (iface.vector)      out << YAML::Key << "vector" << YAML::Value << true;
         if (!iface.live)       out << YAML::Key << "live" << YAML::Value << false;
         if (!iface.log)        out << YAML::Key << "log" << YAML::Value << false;
         if (iface.is_remote()) {

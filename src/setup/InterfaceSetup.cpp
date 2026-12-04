@@ -47,7 +47,7 @@ std::vector<std::string> plan_setup(const Config& cfg, std::vector<std::string>*
     bool need_vcan_module = false;
     std::vector<std::string> per_iface;
     for (const auto& iface : cfg.interfaces) {
-        if (iface.pcan) continue;          // PCAN-Basic: initialised when the channel is opened
+        if (iface.pcan || iface.vector) continue;   // PCAN-Basic / Vector XL: initialised when the channel is opened
         if (iface.is_remote()) continue;   // gRPC channel: the server sets its bus up
         if (!safe_name(iface.name)) {
             warn(std::format("invalid interface name '{}'", iface.name));

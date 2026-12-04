@@ -25,6 +25,7 @@
 #include "socket/Socket.hpp"
 #include "socket/LocalCan.hpp"
 #include "pcan/PcanChannel.hpp"
+#include "vector/VectorChannel.hpp"
 #include "socket/SocketGrpc.hpp"
 #include <algorithm>
 
@@ -259,18 +260,20 @@ bool run_gui(AppConfig& app)
 
     // "Reset HW": local channels down + up (password only if caneo lacks CAP_NET_ADMIN), remote ones on their server
     gui->set_reset_control([&app](bool graphical) -> std::string {
-        std::vector<std::string>                        local, pcan_channels;
+        std::vector<std::string>                        local, pcan_channels, vector_channels;
         std::map<std::string, std::vector<std::string>> remote;   // server address -> channel names there
         for (const auto& cfg : app.config.interfaces) {
             if (cfg.is_remote())                remote[cfg.grpc].push_back(cfg.remote_name());
             else if (!app.grpc_client.empty())  remote[app.grpc_client].push_back(cfg.name);
             else if (uses_pcan(cfg))            pcan_channels.push_back(cfg.name);
+            else if (uses_vector(cfg))          vector_channels.push_back(cfg.name);
             else                                local.push_back(cfg.name);
         }
         std::string err;
         const auto add = [&err](const std::string& e) { if (!e.empty()) err += (err.empty() ? "" : "\n  ") + e; };
         if (!local.empty()) add(reset_interfaces(local, /*allow_privileged=*/true, graphical));
         for (const auto& name : pcan_channels) add(pcan::reset_channel(name));
+        for (const auto& name : vector_channels) add(vxl::reset_channel(name));
         for (const auto& [address, names] : remote)
             if (auto r = reset_remote_interfaces(address, names); !r) add(address + ": " + r.error());
         return err;

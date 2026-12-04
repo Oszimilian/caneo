@@ -230,3 +230,22 @@ and select the PCAN-Basic API in it. caneo loads `PCANBasic.dll` at runtime, so 
 `caneo.exe`, and it also runs on PCs without the driver (only PCAN channels are then unavailable).
 In Settings > Channels add the block "PCAN (PEAK)", tick the channels and connect Baudrate -> Decode -> Live / Log.
 On the command line: `caneo.exe --headless pcan_usb1:file.dbc` (500 kbit/s).
+
+### Vector interfaces (Windows)
+
+Vector interfaces (VN1610, VN1630, VN1640, ...) are used through Vector's XL Driver Library. It is free of
+charge for Vector hardware: no CANoe / CANalyzer license is needed. Install the **Vector Driver Setup** (on PCs
+with CANoe it is already there); it puts `vxlapi64.dll` into System32. caneo loads it at runtime, so nothing has
+to be shipped with `caneo.exe` (alternatively put `vxlapi64.dll` from the XL Driver Library next to it).
+
+In Settings > Channels add the block "Vector (XL)": it lists the CAN channels the driver sees as
+`<device>_<serial>_ch<n>` (e.g. `vn1630_571234_ch1`; names stay the same when the device is plugged into another
+USB port) plus the driver's virtual channels `vector_virtual_ch1` / `_ch2` (a virtual bus for tests without
+hardware). Tick the channels and connect Baudrate -> Decode -> Live / Log. CAN FD (VN1610 / VN1630A) is set in the
+Baudrate block; bit timing as for PCAN (80 MHz, CiA sample points). The channels do not have to be assigned to an
+application in "Vector Hardware Config". If CANoe has the channel open at the same time, caneo shares it but
+cannot change the bit rate (a warning is printed). XCP blocks work on Vector channels too.
+On the command line: `caneo.exe --headless vn1630_571234_ch1:file.dbc` (500 kbit/s).
+
+There is no Vector driver for Linux. To use a Vector interface from Linux, run `caneo.exe --headless --grpc_server`
+on the Windows PC with the interface and add a "gRPC SocketCAN" block on the Linux side.

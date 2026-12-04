@@ -6,6 +6,7 @@
 #include "Window.hpp"
 #include "setup/CanDevices.hpp"
 #include "pcan/PcanChannel.hpp"
+#include "vector/VectorChannel.hpp"
 #include "grpc/RemoteInterfaces.hpp"
 
 #include <expected>
@@ -46,6 +47,7 @@ private:
     PipelineNodeSpec* find(int id);
     void refresh_devices();
     void render_pcan_node(PipelineNodeSpec& n);
+    void render_vector_node(PipelineNodeSpec& n);
     void render_grpc_node(PipelineNodeSpec& n);
     void query_remote(const PipelineNodeSpec& n);
 
@@ -76,6 +78,8 @@ private:
     std::vector<CanDevice> devices_;
     std::vector<pcan::ChannelInfo> pcan_channels_;   // refreshed with devices_ (Windows)
     std::string                    pcan_error_;      // PCANBasic.dll missing
+    std::vector<vxl::ChannelInfo>  vector_channels_;   // likewise for the Vector XL driver
+    std::string                    vector_error_;      // vxlapi64.dll missing / driver not opened
     double                 devices_time_ = -1.0;
 
     FileBrowser browser_;

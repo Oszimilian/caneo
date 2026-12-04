@@ -68,6 +68,11 @@ add_executable(caneo
     src/pcan/PcanChannel.cpp
     src/pcan/PcanNames.cpp
     src/xcp/XcpPcanTransport.cpp
+    src/socket/SocketVector.cpp
+    src/vector/VectorChannel.cpp
+    src/vector/VectorNames.cpp
+    src/xcp/XcpVectorTransport.cpp
+    src/setup/BitTiming.cpp
     src/decoder/DbcPppWrapper.cpp
     src/decoder/DecoderRegistry.cpp
     src/gui/TuiDataFrameSet.cpp
@@ -259,13 +264,23 @@ if(CANEO_BUILD_TESTS)
     add_executable(caneo_xcp_test tests/xcp_test.cpp src/xcp/A2lReader.cpp src/xcp/ElfReader.cpp ${CANEO_XCP_CAN_SOURCES}
                    src/xcp/XcpGrpcTransport.cpp src/xcp/XcpMaster.cpp src/grpc/RemoteInterfaces.cpp
                    src/xcp/XcpPcanTransport.cpp src/pcan/PcanChannel.cpp src/pcan/PcanNames.cpp
+                   src/xcp/XcpVectorTransport.cpp src/vector/VectorChannel.cpp src/vector/VectorNames.cpp
+                   src/setup/BitTiming.cpp
                    "${PROTO_OUT_DIR}/can_stream.pb.cc" "${PROTO_OUT_DIR}/can_stream.grpc.pb.cc")
     target_include_directories(caneo_xcp_test PRIVATE src "${PROTO_OUT_DIR}")
     target_link_libraries(caneo_xcp_test PRIVATE elfio::elfio libdwarf::libdwarf gRPC::grpc++ protobuf::libprotobuf)
     add_test(NAME xcp_codec COMMAND caneo_xcp_test --selftest)
 
     # PCAN: channel names and bit timing (no hardware needed)
-    add_executable(caneo_pcan_test tests/pcan_test.cpp src/pcan/PcanNames.cpp)
+    add_executable(caneo_pcan_test tests/pcan_test.cpp src/pcan/PcanNames.cpp src/setup/BitTiming.cpp)
     target_include_directories(caneo_pcan_test PRIVATE src)
     add_test(NAME pcan_names COMMAND caneo_pcan_test)
+
+    # Vector XL: channel names and bit timing (no hardware, no vxlapi64.dll needed)
+    add_executable(caneo_vector_test tests/vector_test.cpp src/vector/VectorNames.cpp src/setup/BitTiming.cpp)
+    target_include_directories(caneo_vector_test PRIVATE src)
+    add_test(NAME vector_names COMMAND caneo_vector_test)
+    add_test(NAME config_roundtrip_vector
+             COMMAND caneo_config_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/vector.yaml
+                                       ${CMAKE_CURRENT_BINARY_DIR}/roundtrip_vector.yaml)
 endif()

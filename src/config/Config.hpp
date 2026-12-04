@@ -205,6 +205,7 @@ struct InterfaceConfig {
     std::string             grpc;                  // non-empty: remote channel of a caneo gRPC server ("host:port")
     std::string             remote;                // grpc: channel name on the server (empty = name)
     bool                    pcan = false;          // PEAK channel through PCAN-Basic (Windows), name pcan_usb1 ...
+    bool                    vector = false;        // Vector channel through the XL Driver Library (Windows), name vn1630_<serial>_ch1 ...
     std::vector<ActionSpec> actions;
 
     bool        is_remote() const { return !grpc.empty(); }
@@ -217,6 +218,7 @@ struct InterfaceConfig {
 //   grpc_socketcan     address (caneo gRPC server), prefix, channels (server names) -> one output port per channel;
 //                      only used with grpc.enabled, needs no baudrate block
 //   pcan               channels (pcan_usb1 ...; PEAK adapters on Windows)        -> one output port per channel
+//   vector             channels (vn1630_<serial>_ch1 ...; Vector interfaces on Windows) -> one output port per channel
 //   baudrate           baudrate or virtual_can, fd + data_baudrate (CAN FD)      1 in -> 1 out
 //   xcp                xcp_* (CAN ids, address extension, timeout), name        1 in (XCP master on that channel)
 //   decode             dbc                                                       1 in -> 1 out
@@ -283,6 +285,7 @@ struct XcpTargetConfig {
     std::string grpc;            // remote channel of a caneo gRPC server ("host:port"), empty = local interface
     std::string remote;          // grpc: channel name on the server
     bool        pcan = false;    // PCAN-Basic channel: XCP opens it with these bit rates
+    bool        vector = false;  // Vector XL channel: likewise
     uint32_t    baudrate      = 0;
     uint32_t    data_baudrate = 0;
 

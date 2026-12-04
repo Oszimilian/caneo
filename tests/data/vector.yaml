@@ -1,0 +1,16 @@
+pipeline:
+  nodes:
+    - {id: 1, type: vector, x: 0, y: 0, channels: [vn1630_571234_ch1, vn1630_571234_ch2, vector_virtual_ch1]}
+    - {id: 2, type: baudrate, x: 320, y: 0, baudrate: 1000000, virtual: false, fd: true, data_baudrate: 5000000}
+    - {id: 3, type: baudrate, x: 320, y: 150, baudrate: 500000, virtual: false}
+    - {id: 4, type: baudrate, x: 320, y: 300, baudrate: 500000, virtual: true}
+    - {id: 5, type: live, x: 640, y: 0}
+    - {id: 6, type: xcp, x: 640, y: 150, name: ECU, tx_id: 0x7f0, rx_id: 0x7f1, addr_ext: 0, timeout_ms: 100, pad: false}
+  links:
+    - [1, 0, 2, 0]
+    - [1, 1, 3, 0]
+    - [1, 2, 4, 0]
+    - [2, 0, 5, 0]
+    - [3, 0, 5, 0]
+    - [4, 0, 5, 0]
+    - [2, 0, 6, 0]

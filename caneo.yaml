@@ -42,7 +42,7 @@ pipeline:
     - id: 15
       type: grpc_socketcan
       x: 73.3910522
-      y: 154.996704
+      y: 154.996658
       address: 192.168.10.75:50051
       prefix: pi
       channels: [can0, can1, can2, can3]
@@ -55,13 +55,13 @@ pipeline:
     - id: 17
       type: baudrate
       x: 597.755981
-      y: 627.975464
+      y: 627.975403
       baudrate: 1000000
       virtual: false
     - id: 18
       type: baudrate
       x: 595.595032
-      y: 874.859253
+      y: 874.859009
       baudrate: 1000000
       virtual: false
       fd: true
@@ -78,8 +78,8 @@ pipeline:
       dbc: /home/maximilian/Git/fse_datenbasen_2713/can4.dbc
     - id: 23
       type: live
-      x: 1585.99585
-      y: 713.156189
+      x: 1585.99597
+      y: 713.15625
     - id: 24
       type: live
       x: 1609.02576
@@ -96,13 +96,13 @@ pipeline:
       pad: false
     - id: 26
       type: virtual_socketcan
-      x: 27.8179035
-      y: 1245.94922
+      x: 29.0279045
+      y: 1247.15918
       channels: [can6]
     - id: 27
       type: baudrate
-      x: 581.247742
-      y: 1254.73389
+      x: 581.247681
+      y: 1254.73401
       baudrate: 500000
       virtual: false
       fd: true
@@ -241,38 +241,6 @@ debug_history:
 eth:
   pipeline:
     nodes:
-      - id: 1
-        type: udp_out
-        x: 1441
-        y: 517
-        host: 127.0.0.1
-        port: 6000
-      - id: 2
-        type: proto_encode
-        name: out1
-        x: 844
-        y: 419
-        proto: /home/maximilian/Dokumente/Starkstrom/MABY/Protobuf/example/motor.proto
-      - id: 3
-        type: process
-        x: 326
-        y: 346
-      - id: 4
-        type: udp_in
-        x: 25
-        y: 805
-        host: 0.0.0.0
-        port: 6000
-      - id: 5
-        type: proto_decode
-        name: in1
-        x: 627
-        y: 892
-        proto: /home/maximilian/Dokumente/Starkstrom/MABY/Protobuf/example/motor.proto
-      - id: 6
-        type: live
-        x: 1408
-        y: 965
       - id: 7
         type: udp_in
         x: 57
@@ -290,10 +258,6 @@ eth:
         x: 1346
         y: 1320
     links:
-      - [2, 0, 1, 0]
-      - [3, 0, 2, 0]
-      - [4, 0, 5, 0]
-      - [5, 0, 6, 0]
       - [7, 0, 8, 0]
       - [8, 0, 9, 0]
   graphs:

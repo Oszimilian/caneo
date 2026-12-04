@@ -3,6 +3,7 @@
 
 #include "XcpCanTransport.hpp"
 #include "XcpPcanTransport.hpp"
+#include "XcpVectorTransport.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -418,6 +419,13 @@ void XcpMaster::do_connect()
     set_state(State::Connecting, "connecting...");
     if (transport_factory_) {
         transport_ = transport_factory_(target_);
+    } else if (target_.vector) {
+        vxl::Settings s;
+        if (target_.baudrate > 0) s.baudrate = target_.baudrate;
+        s.fd = target_.fd;
+        if (target_.data_baudrate > 0) s.data_baudrate = target_.data_baudrate;
+        transport_ = std::make_unique<XcpVectorTransport>(target_.interface, target_.tx_id, target_.rx_id, target_.fd,
+                                                          target_.pad, s);
     } else if (target_.pcan) {
         pcan::Settings s;
         if (target_.baudrate > 0) s.baudrate = target_.baudrate;
