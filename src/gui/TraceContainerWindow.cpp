@@ -30,7 +30,11 @@ void TraceContainerWindow::render()
         ImGui::TextDisabled("No interfaces configured - add one in Settings.");
     } else if (ImGui::BeginTabBar("##trace_ifaces")) {
         for (auto& t : traces_) {
-            if (ImGui::BeginTabItem(t->interface_name().c_str())) {
+            const bool alarm = t->bus_alarm();   // red tab: bus error on that channel
+            if (alarm) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.92f, 0.22f, 0.16f, 1.0f));
+            const bool open = ImGui::BeginTabItem(t->interface_name().c_str());
+            if (alarm) ImGui::PopStyleColor();
+            if (open) {
                 t->render_content();
                 ImGui::EndTabItem();
             }

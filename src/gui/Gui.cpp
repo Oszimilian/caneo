@@ -1,5 +1,10 @@
 #include "Gui.hpp"
 #include "compat/platform.hpp"
+#include "compat/OpenUrl.hpp"
+#include "HelpWidgets.hpp"
+#include "pcan/PcanChannel.hpp"
+#include "socket/LocalCan.hpp"
+#include "vector/VectorChannel.hpp"
 
 #include "DebugView.hpp"
 #include "EthMessagesWindow.hpp"
@@ -279,12 +284,89 @@ void Gui::render_menu_bar()
         ImGui::EndMenu();
     }
 
+    render_help_menu();
     render_domain_toggle();
     render_status();
     ImGui::EndMainMenuBar();
     render_mode_bar();
 
     render_log_dialog();   // popups must not live inside the menu bar
+    render_driver_dialog();
+}
+
+void Gui::render_help_menu()
+{
+    if (!ImGui::BeginMenu("?")) {
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Help: getting started, guides, drivers");
+        return;
+    }
+    const auto link = [&](const char* label, const std::string& url) {
+        if (ImGui::MenuItem(label)) help_error_ = platform::open_url(url);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", url.c_str());
+    };
+    link("Getting started", help::doc_url("getting-started/README.md"));
+    link("CAN guide", help::doc_url("getting-started/can/README.md"));
+    link("ETH guide", help::doc_url("getting-started/eth/README.md"));
+    link("Building caneo (Linux / Windows)", help::doc_url("building.md"));
+    if constexpr (!platform::has_socketcan) {
+        ImGui::Separator();
+        if (ImGui::MenuItem("PEAK PCAN driver...")) {
+            driver_dialog_      = {static_cast<int>(help::Driver::pcan)};
+            open_driver_dialog_ = true;
+        }
+        if (ImGui::MenuItem("Vector driver...")) {
+            driver_dialog_      = {static_cast<int>(help::Driver::vector)};
+            open_driver_dialog_ = true;
+        }
+    }
+    ImGui::Separator();
+    link("caneo on GitHub", help::REPO_URL);
+    if (!help_error_.empty()) ImGui::TextColored(ImVec4(0.85f, 0.2f, 0.1f, 1.0f), "%s", help_error_.c_str());
+    ImGui::EndMenu();
+}
+
+void Gui::check_drivers()
+{
+    if constexpr (platform::has_socketcan) return;   // Linux: PEAK / Vector adapters are SocketCAN interfaces
+    bool want_pcan = false, want_vector = false;
+    for (const auto& c : state_.running().interfaces) {
+        want_pcan   = want_pcan || uses_pcan(c);
+        want_vector = want_vector || uses_vector(c);
+    }
+    driver_dialog_.clear();
+    if (want_pcan && !pcan::available()) driver_dialog_.push_back(static_cast<int>(help::Driver::pcan));
+    if (want_vector && !vxl::available()) driver_dialog_.push_back(static_cast<int>(help::Driver::vector));
+    open_driver_dialog_ = !driver_dialog_.empty();
+}
+
+void Gui::render_driver_dialog()
+{
+    if (open_driver_dialog_) {
+        open_driver_dialog_ = false;
+        ImGui::OpenPopup("CAN driver");
+    }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal("CAN driver", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    bool retry = false;
+    for (std::size_t i = 0; i < driver_dialog_.size(); ++i) {
+        const auto d = static_cast<help::Driver>(driver_dialog_[i]);
+        if (i) ImGui::Separator();
+        std::string error;
+        if (d == help::Driver::pcan) pcan::available(&error);
+        else                         vxl::available(&error);
+        retry = help::driver_guide(d, error, 34.0f) || retry;
+    }
+    ImGui::Separator();
+    if (retry) {
+        bool all = true;
+        for (const int d : driver_dialog_)
+            all = all && (d == static_cast<int>(help::Driver::pcan) ? pcan::available() : vxl::available());
+        state_.set_status(all ? "Driver found - press Start (or Stop + Start) to open the channels"
+                              : "Driver still missing", !all);
+    }
+    if (ImGui::Button("Close", ImVec2(ImGui::GetFontSize() * 6, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }
 
 void Gui::open_in_viewer(const std::string& file)
@@ -516,6 +598,7 @@ Gui::ChannelResult Gui::start_channels_now(bool graphical)
     ChannelResult res = channel_start_(graphical);
     start_eth(res);
     channels_running_ = res.running;
+    check_drivers();
     return res;
 }
 
@@ -528,6 +611,7 @@ void Gui::render_channel_button()
         starter_.join();
         start_eth(start_result_);
         channels_running_ = start_result_.running;
+        check_drivers();
         state_.set_status(start_result_.message, !start_result_.running || start_result_.message.find('\n') != std::string::npos);
     }
 

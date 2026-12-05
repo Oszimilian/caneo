@@ -196,6 +196,25 @@ A CAN bus visualization and send tool written in C++23.
   `FileDescriptorProto`, rewritten by `proto_text::print()`; Text tab keeps comments; compile check via `ProtoSchema::load_text`)
 - Tests: `caneo_eth_test tests/data/eth_test.proto` (schema, Lua <-> protobuf, text round trip, UDP round trip), `tests/data/eth.yaml`
 
+## Bus errors (`src/socket/BusStatus.*`)
+- `bus::` registry (thread-safe, key = interface name): `State` unknown/active/warning/passive/bus_off, `Status` (error_frames,
+  tx/rx_errors (-1 = unknown), last_error + time). `report_state()` (records changes only), `report_error()`, `reset()`,
+  `clear_errors()`, `get()`, `set_listener()` (gRPC server), `set_verbose()` (stderr, rate-limited; off in the TUI)
+- Sources: SocketCAN error frames (`CAN_RAW_ERR_FILTER`, linux/can/error.h; protocol errors need `berr-reporting on`), PCAN
+  (`CAN_GetStatus` every 100 ms + `PCAN_ALLOW_ERROR_FRAMES`), Vector (`xlCanRequestChipState` every 500 ms, error flags, FD
+  RX/TX_ERROR events). gRPC: `RawCanFrame.bus_event` (+ bus_state/bus_error/tx_errors/rx_errors, can_id 0xFFFFFFFF, no data),
+  `CanStreamService::broadcast_bus()`, current problems sent on Subscribe; `SocketGrpc` feeds them into the local registry
+- GUI: `TraceWindow::render_bus_footer()` (red bar while a problem lasts / 10 s after an error, Clear), tab label red (`bus_alarm()`)
+
+## Help and docs
+- User docs: `docs/getting-started/` (README, `can/01..09` + `can/README.md`, `eth/README.md`, `tui-and-headless.md`),
+  screenshots in `docs/images/`; README.md is the landing page. Demo: `scripts/demo_server.py` (fake gRPC server, channels
+  demo0/demo1, `--bus-errors`) + `docs/demo/demo.yaml` / `demo.dbc` (paths relative to the repository root)
+- GUI "?" menu (`Gui::render_help_menu`): links via `help::doc_url()` (GitHub `blob/main/docs/...`, `src/gui/HelpWidgets.*`),
+  driver dialogs; `platform::open_url()` (`src/compat/OpenUrl.*`, http(s) only). `help::driver_guide()` = install steps + download
+  button (`pcan::DRIVER_URL`, `vxl::DRIVER_URL`), shown in the PCAN / Vector pipeline blocks and the modal "CAN driver"
+  (`Gui::check_drivers()` after Start, Windows only)
+
 ## Socket hierarchy (`src/socket/`)
 - `Socket` — base class for any incoming data source
 - `SocketCAN` — derived from `Socket`; reads from a Linux SocketCAN interface asynchronously via `boost::asio`

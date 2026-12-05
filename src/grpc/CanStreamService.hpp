@@ -3,6 +3,7 @@
 #include "action/Action.hpp"
 #include "config/Config.hpp"
 #include "frame/CanFrame.hpp"
+#include "socket/BusStatus.hpp"
 #include "can_stream.grpc.pb.h"
 
 #include <atomic>
@@ -19,6 +20,8 @@ class CanStreamService final : public caneo::CanStream::Service {
 public:
     // Called from asio thread on every received frame.
     void broadcast(const CanFrame& frame);
+    // Bus state / error of one of this server's channels (bus::set_listener, any thread); other names are ignored.
+    void broadcast_bus(const std::string& iface, const bus::Status& status, const std::string& what);
 
     // Signal all active Subscribe() calls to exit (called before server shutdown).
     void shutdown();

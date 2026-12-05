@@ -1,12 +1,14 @@
 #include "SocketCAN.hpp"
 
 #include "../frame/CanFrame.hpp"
+#include "BusStatus.hpp"
 
 #include <boost/asio/error.hpp>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <linux/can.h>
+#include <linux/can/error.h>
 #include <linux/can/raw.h>
 #include <linux/net_tstamp.h>
 #include <net/if.h>
@@ -29,6 +31,50 @@ namespace {
 struct ScmTimestamping {
     struct timespec ts[3];
 };
+
+// An error frame of the driver (CAN_ERR_FLAG, linux/can/error.h) -> bus status. Lost arbitration is not an error
+// and is not subscribed. Protocol errors (stuff, form, ACK, ...) only come with `ip link set X type can berr-reporting on`;
+// state changes (warning / passive / bus off) always.
+void report_error_frame(const std::string& iface, const can_frame& f)
+{
+    const canid_t id = f.can_id;
+    const int     tx = f.can_dlc >= 7 ? f.data[6] : -1;   // error counters (CAN_ERR_CNT / most drivers)
+    const int     rx = f.can_dlc >= 8 ? f.data[7] : -1;
+    std::string what;
+    const auto add = [&](const char* s) { what += (what.empty() ? "" : ", ") + std::string(s); };
+
+    if (id & CAN_ERR_BUSOFF) bus::report_state(iface, bus::State::bus_off, tx, rx);
+    if (id & CAN_ERR_RESTARTED) bus::report_state(iface, bus::State::active, tx, rx);
+    if (id & CAN_ERR_CRTL) {
+        const uint8_t c = f.data[1];
+        if (c & (CAN_ERR_CRTL_RX_PASSIVE | CAN_ERR_CRTL_TX_PASSIVE))      bus::report_state(iface, bus::State::passive, tx, rx);
+        else if (c & (CAN_ERR_CRTL_RX_WARNING | CAN_ERR_CRTL_TX_WARNING)) bus::report_state(iface, bus::State::warning, tx, rx);
+#ifdef CAN_ERR_CRTL_ACTIVE
+        else if (c & CAN_ERR_CRTL_ACTIVE)                                 bus::report_state(iface, bus::State::active, tx, rx);
+#endif
+        if (c & CAN_ERR_CRTL_RX_OVERFLOW) add("RX buffer overflow");
+        if (c & CAN_ERR_CRTL_TX_OVERFLOW) add("TX buffer overflow");
+    }
+    if (id & CAN_ERR_PROT) {
+        const uint8_t t = f.data[2];
+        if (t & CAN_ERR_PROT_BIT)      add("bit error");
+        if (t & CAN_ERR_PROT_FORM)     add("form error");
+        if (t & CAN_ERR_PROT_STUFF)    add("stuff error");
+        if (t & CAN_ERR_PROT_BIT0)     add("dominant bit error");
+        if (t & CAN_ERR_PROT_BIT1)     add("recessive bit error");
+        if (t & CAN_ERR_PROT_OVERLOAD) add("overload");
+        const uint8_t loc = f.data[3];
+        if (loc == CAN_ERR_PROT_LOC_ACK || loc == CAN_ERR_PROT_LOC_ACK_DEL) add("in ACK slot");
+        else if (loc == CAN_ERR_PROT_LOC_CRC_SEQ || loc == CAN_ERR_PROT_LOC_CRC_DEL) add("in CRC");
+        if (what.empty()) add("protocol error");
+    }
+    if (id & CAN_ERR_ACK)        add("no ACK (no other node on the bus?)");
+    if (id & CAN_ERR_TX_TIMEOUT) add("TX timeout");
+    if (id & CAN_ERR_TRX)        add("transceiver error");
+    if (id & CAN_ERR_BUSOFF)     add("bus off");
+    if (what.empty() && (id & CAN_ERR_BUSERROR)) add("bus error");
+    if (!what.empty()) bus::report_error(iface, what, tx, rx);
+}
 }  // namespace
 
 SocketCAN::SocketCAN(boost::asio::io_context& io, std::string interface)
@@ -63,6 +109,11 @@ SocketCAN::SocketCAN(boost::asio::io_context& io, std::string interface)
     // Receive (and allow sending) CAN FD frames. Classic frames still arrive as struct can_frame (CAN_MTU).
     int fd_frames = 1;
     fd_enabled_ = ::setsockopt(fd, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, &fd_frames, sizeof(fd_frames)) == 0;
+
+    // Error frames of the driver (bus state, protocol errors) -> bus status (trace footer). Best effort.
+    can_err_mask_t err_mask = CAN_ERR_MASK & ~CAN_ERR_LOSTARB;
+    ::setsockopt(fd, SOL_CAN_RAW, CAN_RAW_ERR_FILTER, &err_mask, sizeof(err_mask));
+    bus::reset(interface_);
 
     // Ask the kernel to attach RX timestamps to incoming frames. Hardware
     // timestamps are used when the controller provides them, otherwise the
@@ -136,6 +187,12 @@ bool SocketCAN::readFrame() {
     const bool is_fd = static_cast<std::size_t>(n) == CANFD_MTU;
     if (!is_fd && static_cast<std::size_t>(n) != CAN_MTU)
         return true;   // runt frame, skip but keep draining
+    if (raw.can_id & CAN_ERR_FLAG) {   // error frame: always a classic can_frame
+        can_frame err{};
+        std::memcpy(&err, &raw, sizeof(err));
+        report_error_frame(interface_, err);
+        return true;
+    }
 
     // Extract the RX timestamp (prefer hardware, fall back to software).
     std::optional<std::chrono::system_clock::time_point> ts;

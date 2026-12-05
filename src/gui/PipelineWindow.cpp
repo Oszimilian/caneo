@@ -3,6 +3,7 @@
 #include "config/Pipeline.hpp"
 #include "setup/CanDevices.hpp"
 #include "compat/platform.hpp"
+#include "HelpWidgets.hpp"
 
 #include <algorithm>
 #include <array>
@@ -239,10 +240,8 @@ void PipelineWindow::query_remote(const PipelineNodeSpec& n)
 void PipelineWindow::render_pcan_node(PipelineNodeSpec& n)
 {
     refresh_devices();
-    if (!pcan_error_.empty()) {
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 17);
-        ImGui::TextColored(COL_ERROR, "%s", pcan_error_.c_str());
-        ImGui::PopTextWrapPos();
+    if (!pcan_error_.empty()) {   // no driver: how to install it
+        if (help::driver_guide(help::Driver::pcan, pcan_error_, 22.0f)) devices_time_ = -1.0;
         return;
     }
     if (pcan_channels_.empty()) ImGui::TextDisabled("no PCAN channel connected");
@@ -274,10 +273,8 @@ void PipelineWindow::render_pcan_node(PipelineNodeSpec& n)
 void PipelineWindow::render_vector_node(PipelineNodeSpec& n)
 {
     refresh_devices();
-    if (!vector_error_.empty()) {
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 17);
-        ImGui::TextColored(COL_ERROR, "%s", vector_error_.c_str());
-        ImGui::PopTextWrapPos();
+    if (!vector_error_.empty()) {   // no driver: how to install it
+        if (help::driver_guide(help::Driver::vector, vector_error_, 22.0f)) devices_time_ = -1.0;
         return;
     }
     if (vector_channels_.empty()) ImGui::TextDisabled("no Vector channel connected");

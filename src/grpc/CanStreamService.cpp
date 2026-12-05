@@ -12,6 +12,38 @@
 #include <boost/system/error_code.hpp>
 #include <fstream>
 
+namespace {
+caneo::RawCanFrame bus_event(const std::string& iface, const bus::Status& s, const std::string& what)
+{
+    caneo::RawCanFrame p;
+    p.set_interface(iface);
+    p.set_can_id(0xFFFFFFFFu);
+    p.set_bus_event(true);
+    p.set_bus_state(static_cast<uint32_t>(s.state));
+    p.set_bus_error(what);
+    p.set_tx_errors(s.tx_errors);
+    p.set_rx_errors(s.rx_errors);
+    p.set_timestamp_us(std::chrono::duration_cast<std::chrono::microseconds>(
+                           std::chrono::system_clock::now().time_since_epoch()).count());
+    return p;
+}
+}   // namespace
+
+void CanStreamService::broadcast_bus(const std::string& iface, const bus::Status& status, const std::string& what) {
+    {
+        std::lock_guard lock(interfaces_mutex_);
+        if (std::ranges::none_of(interfaces_, [&](const auto& i) { return i.name == iface; })) return;
+    }
+    const auto proto = bus_event(iface, status, what);
+    std::lock_guard lock(subs_mutex_);
+    for (auto& sub : subscribers_) {
+        if (!sub->interface_filter.empty() && sub->interface_filter != iface) continue;
+        std::lock_guard slock(sub->mutex);
+        sub->queue.push(proto);
+        sub->cv.notify_one();
+    }
+}
+
 void CanStreamService::broadcast(const CanFrame& frame) {
     caneo::RawCanFrame proto;
     proto.set_interface(frame.header().interface);
@@ -58,6 +90,20 @@ grpc::Status CanStreamService::Subscribe(grpc::ServerContext*,
     }
     // tells the client that the subscription is registered (XCP waits for it before its first command)
     writer->SendInitialMetadata();
+    {   // current bus state of the channels, so that a new client sees a bus off that happened before
+        std::vector<std::string> names;
+        {
+            std::lock_guard lock(interfaces_mutex_);
+            for (const auto& i : interfaces_)
+                if (sub->interface_filter.empty() || sub->interface_filter == i.name) names.push_back(i.name);
+        }
+        std::lock_guard slock(sub->mutex);
+        for (const auto& n : names)
+            if (const auto s = bus::get(n); s && s->any()) {
+                sub->queue.push(bus_event(n, *s, {}));
+                sub->cv.notify_one();
+            }
+    }
 
     while (!sub->done) {
         std::unique_lock lock(sub->mutex);
@@ -175,6 +221,7 @@ grpc::Status CanStreamService::ResetInterfaces(grpc::ServerContext*,
                 errors.push_back(want + ": not a channel of this server");
     }
     std::string err = reset_interfaces(names, /*allow_privileged=*/false);
+    for (const auto& name : names) bus::reset(name);   // PCAN / Vector reset their status themselves
     for (const auto& name : pcan_names)
         if (auto e = pcan::reset_channel(name); !e.empty()) errors.push_back(e);
     for (const auto& name : vector_names)

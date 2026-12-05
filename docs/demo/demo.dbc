@@ -1,0 +1,50 @@
+VERSION ""
+
+
+NS_ :
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+
+BS_:
+
+BU_: VCU MCU BMS SAS
+
+
+BO_ 256 VehicleDynamics: 8 VCU
+ SG_ VehicleSpeed : 0|16@1+ (0.01,0) [0|300] "km/h" MCU
+ SG_ YawRate : 16|16@1- (0.01,0) [-200|200] "deg/s" MCU
+ SG_ LatAccel : 32|16@1- (0.001,0) [-20|20] "m/s2" MCU
+ SG_ LongAccel : 48|16@1- (0.001,0) [-20|20] "m/s2" MCU
+
+BO_ 288 Steering: 8 SAS
+ SG_ SteeringAngle : 0|16@1- (0.1,0) [-720|720] "deg" VCU
+ SG_ SteeringSpeed : 16|16@1- (0.1,0) [-1000|1000] "deg/s" VCU
+ SG_ SteeringTorque : 32|16@1- (0.01,0) [-20|20] "Nm" VCU
+
+BO_ 1024 DriverInput: 4 VCU
+ SG_ Throttle : 0|8@1+ (0.5,0) [0|100] "%" MCU
+ SG_ Brake : 8|8@1+ (0.5,0) [0|100] "%" MCU
+ SG_ Gear : 16|8@1+ (1,0) [0|3] "" MCU
+
+BO_ 512 Motor: 8 MCU
+ SG_ MotorSpeed : 0|16@1+ (1,0) [0|20000] "rpm" VCU
+ SG_ MotorTorque : 16|16@1- (0.1,0) [-300|300] "Nm" VCU
+ SG_ MotorTemp : 32|8@1+ (1,-40) [-40|215] "degC" VCU
+ SG_ InverterTemp : 40|8@1+ (1,-40) [-40|215] "degC" VCU
+ SG_ MotorState : 48|8@1+ (1,0) [0|3] "" VCU
+
+BO_ 768 Battery: 8 BMS
+ SG_ PackVoltage : 0|16@1+ (0.1,0) [0|800] "V" VCU
+ SG_ PackCurrent : 16|16@1- (0.1,0) [-500|500] "A" VCU
+ SG_ SoC : 32|8@1+ (0.5,0) [0|100] "%" VCU
+ SG_ CellTempMax : 40|8@1+ (1,-40) [-40|215] "degC" VCU
+
+
+CM_ BO_ 256 "Vehicle motion, 100 Hz";
+CM_ SG_ 256 VehicleSpeed "Speed over ground";
+CM_ BO_ 768 "Battery management system, 10 Hz";
+
+VAL_ 1024 Gear 0 "P" 1 "R" 2 "N" 3 "D" ;
+VAL_ 512 MotorState 0 "Off" 1 "Ready" 2 "Drive" 3 "Fault" ;

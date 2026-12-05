@@ -24,11 +24,16 @@ public:
 
     const std::string& interface_name() const;
 
+    // The channel has a bus problem now or had a bus error in the last seconds (red tab / footer).
+    bool bus_alarm() const;
+
     // Called by the "Add guard..." context entry with (interface, msg, signal).
     using AddGuardFn = std::function<void(const std::string&, const std::string&, const std::string&)>;
     void set_add_guard_callback(AddGuardFn cb) { add_guard_cb_ = std::move(cb); }
 
 private:
+    void render_bus_footer();   // bottom line: controller state, error count, last error
+
     DataFrameSet  set_;
     std::mutex    mutex_;
     char          search_buf_[256] = {};

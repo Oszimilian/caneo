@@ -1,8 +1,10 @@
 #include "SocketGrpc.hpp"
 
 #include "frame/CanFrame.hpp"
+#include "BusStatus.hpp"
 #include "compat/print.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <grpcpp/grpcpp.h>
 
@@ -44,6 +46,17 @@ void SocketGrpc::start() {
             connected_ = true;
             caneo::RawCanFrame proto_frame;
             while (running_ && reader->Read(&proto_frame)) {
+                if (proto_frame.bus_event()) {   // bus state / error of the server's channel
+                    const auto st = static_cast<bus::State>(std::min<uint32_t>(proto_frame.bus_state(), 4));
+                    const int  tx = proto_frame.tx_errors(), rx = proto_frame.rx_errors();
+                    if (st == bus::State::unknown && proto_frame.bus_error().empty()) {
+                        bus::reset(interface_);
+                        continue;
+                    }
+                    if (st != bus::State::unknown) bus::report_state(interface_, st, tx, rx);
+                    if (!proto_frame.bus_error().empty()) bus::report_error(interface_, proto_frame.bus_error(), tx, rx);
+                    continue;
+                }
                 CanHeader hdr{
                     .id        = proto_frame.can_id(),
                     .interface = interface_,

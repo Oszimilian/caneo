@@ -16,6 +16,7 @@
 #include "socket/Socket.hpp"
 #include "socket/LocalCan.hpp"
 #include "socket/SocketGrpc.hpp"
+#include "socket/BusStatus.hpp"
 #include <algorithm>
 
 #include <boost/asio.hpp>
@@ -57,6 +58,7 @@ void run_tui(const AppConfig& app) {
     // MCAP and/or BLF depending on logging.format
     LogController log_controller(app, proto_registry);
     log_controller.set_verbose(false);   // stdout belongs to ftxui
+    bus::set_verbose(false);
     if (app.log_mode)
         log_controller.start();
     tui->set_log_control(&log_controller, &app.config);

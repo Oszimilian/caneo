@@ -151,6 +151,32 @@ cmake -B build ... \
 `cmake/ImGui.cmake` (`curl -sL <url> | sha256sum`). Newer ImGui versions usually
 also need a newer ImPlot commit.
 
+## Trying the build without hardware
+
+`scripts/demo_server.py` simulates a caneo `--grpc_server` with two channels (`demo0`, `demo1`) carrying the
+messages of `docs/demo/demo.dbc`. It needs Python 3 with `grpcio` and `grpcio-tools` (the stubs are generated
+from `src/proto/can_stream.proto` at start):
+
+```bash
+pip install grpcio grpcio-tools
+python scripts/demo_server.py --bus-errors        # --bus-errors: demo1 goes error passive / bus off every 40 s
+build/caneo --config docs/demo/demo.yaml          # Windows: build-win\Release\caneo.exe; then press Start
+```
+
+## Bus errors on Linux (SocketCAN)
+
+caneo shows the controller state (warning / passive / bus off) and the error counters of every SocketCAN
+channel. Protocol errors (stuff, form, CRC, bit, ACK) are only reported by the driver with bus error reporting
+switched on:
+
+```bash
+sudo ip link set can0 down
+sudo ip link set can0 type can bitrate 500000 berr-reporting on
+sudo ip link set can0 up
+```
+
+On a busy, faulty bus this can produce many error frames; caneo counts them and shows the last one.
+
 ## Installing as a service
 
 See `install-service.sh` / `caneo.service` (headless logging with `--log`).
@@ -227,7 +253,9 @@ instead of `exec`, and the ETH mode stamps UDP packets with the time they are re
 
 Install the [PEAK device driver setup](https://www.peak-system.com/support/software-information/software/device-driver-setup/)
 and select the PCAN-Basic API in it. caneo loads `PCANBasic.dll` at runtime, so nothing has to be shipped with
-`caneo.exe`, and it also runs on PCs without the driver (only PCAN channels are then unavailable).
+`caneo.exe`, and it also runs on PCs without the driver (only PCAN channels are then unavailable). Without the
+driver, the PCAN block and the *?* menu show the installation steps with a link to the download page.
+Bus errors: caneo enables PCAN error frames and polls the controller state every 100 ms.
 In Settings > Channels add the block "PCAN (PEAK)", tick the channels and connect Baudrate -> Decode -> Live / Log.
 On the command line: `caneo.exe --headless pcan_usb1:file.dbc` (500 kbit/s).
 
@@ -246,6 +274,9 @@ Baudrate block; bit timing as for PCAN (80 MHz, CiA sample points). The channels
 application in "Vector Hardware Config". If CANoe has the channel open at the same time, caneo shares it but
 cannot change the bit rate (a warning is printed). XCP blocks work on Vector channels too.
 On the command line: `caneo.exe --headless vn1630_571234_ch1:file.dbc` (500 kbit/s).
+Without the driver, the Vector block and the *?* menu show the installation steps with a link to the
+[XL Driver Library page](https://www.vector.com/int/en/products/products-a-z/libraries-drivers/xl-driver-library/).
+Bus errors: caneo requests the chip state (TEC / REC) every 500 ms and reports error frames / CAN FD error events.
 
 There is no Vector driver for Linux. To use a Vector interface from Linux, run `caneo.exe --headless --grpc_server`
 on the Windows PC with the interface and add a "gRPC SocketCAN" block on the Linux side.

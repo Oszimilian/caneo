@@ -97,6 +97,9 @@ private:
     void render_welcome();
     void build_default_layout(unsigned int dockspace_id);
     void render_log_dialog();
+    void render_help_menu();       // "?": documentation links, driver guides
+    void render_driver_dialog();   // "Driver missing" guide for PCAN / Vector (Windows)
+    void check_drivers();          // after Start: open the guide if a PCAN / Vector channel has no driver
     void open_in_viewer(const std::string& file);
 
     AppState&                            state_;
@@ -110,6 +113,11 @@ private:
     std::string                          status_label_;
     std::function<bool()>                status_connected_fn_;
     ILogControl*                         log_controller_ = nullptr;
+
+    // driver guide (PCAN / Vector): which ones are shown
+    bool              open_driver_dialog_ = false;
+    std::vector<int>  driver_dialog_;   // help::Driver values
+    std::string       help_error_;      // browser could not be opened
 
     // "Start logging" dialog
     bool        open_log_dialog_ = false;

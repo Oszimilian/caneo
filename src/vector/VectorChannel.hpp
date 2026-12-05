@@ -21,6 +21,9 @@
 
 namespace vxl {
 
+// Where the Vector driver package (with the XL Driver Library, vxlapi64.dll) is downloaded; shown when it is missing.
+inline constexpr const char* DRIVER_URL = "https://www.vector.com/int/en/products/products-a-z/libraries-drivers/xl-driver-library/";
+
 struct Settings {
     uint32_t baudrate      = 500'000;     // nominal bit/s
     bool     fd            = false;
@@ -85,6 +88,7 @@ public:
     std::string send(uint32_t id, const std::vector<uint8_t>& data, bool fd = false);
 
     // "Reset HW": deactivate and activate the channel again (restarts the controller, e.g. after bus off).
+    // Chip state and error frames go to bus::report_* (socket/BusStatus.hpp) under the channel name.
     std::string reset();
 
     friend std::ostream& operator<<(std::ostream& os, const Channel& c);

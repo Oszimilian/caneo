@@ -17,6 +17,9 @@
 
 namespace pcan {
 
+// Where the PEAK device driver setup (with PCAN-Basic) is downloaded; shown when PCANBasic.dll is missing.
+inline constexpr const char* DRIVER_URL = "https://www.peak-system.com/support/software-information/software/device-driver-setup/";
+
 struct Settings {
     uint32_t baudrate      = 500'000;     // nominal bit/s
     bool     fd            = false;
@@ -80,6 +83,7 @@ public:
     std::string send(uint32_t id, const std::vector<uint8_t>& data, bool fd = false);
 
     // "Reset HW": uninitialise and initialise again (restarts the controller, e.g. after bus off).
+    // Bus state and error frames go to bus::report_* (socket/BusStatus.hpp) under the channel name.
     std::string reset();
 
     friend std::ostream& operator<<(std::ostream& os, const Channel& c);

@@ -62,7 +62,9 @@ add_executable(caneo
     src/frame/CanFrame.cpp
     src/frame/DataFrameSet.cpp
     src/socket/Socket.cpp
+    src/socket/BusStatus.cpp
     src/socket/SocketGrpc.cpp
+    src/compat/OpenUrl.cpp
     src/socket/SocketPcan.cpp
     src/socket/LocalCan.cpp
     src/pcan/PcanChannel.cpp
@@ -135,6 +137,7 @@ if(CANEO_GUI)
         src/gui/ModelWindow.cpp
         src/gui/TraceWindow.cpp
         src/gui/TraceContainerWindow.cpp
+        src/gui/HelpWidgets.cpp
         src/gui/SendWindow.cpp
         src/gui/FileBrowser.cpp
         src/config/RecentFiles.cpp
@@ -265,7 +268,7 @@ if(CANEO_BUILD_TESTS)
                    src/xcp/XcpGrpcTransport.cpp src/xcp/XcpMaster.cpp src/grpc/RemoteInterfaces.cpp
                    src/xcp/XcpPcanTransport.cpp src/pcan/PcanChannel.cpp src/pcan/PcanNames.cpp
                    src/xcp/XcpVectorTransport.cpp src/vector/VectorChannel.cpp src/vector/VectorNames.cpp
-                   src/setup/BitTiming.cpp
+                   src/setup/BitTiming.cpp src/socket/BusStatus.cpp
                    "${PROTO_OUT_DIR}/can_stream.pb.cc" "${PROTO_OUT_DIR}/can_stream.grpc.pb.cc")
     target_include_directories(caneo_xcp_test PRIVATE src "${PROTO_OUT_DIR}")
     target_link_libraries(caneo_xcp_test PRIVATE elfio::elfio libdwarf::libdwarf gRPC::grpc++ protobuf::libprotobuf)

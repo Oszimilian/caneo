@@ -27,6 +27,7 @@
 #include "pcan/PcanChannel.hpp"
 #include "vector/VectorChannel.hpp"
 #include "socket/SocketGrpc.hpp"
+#include "socket/BusStatus.hpp"
 #include <algorithm>
 
 #include <boost/asio.hpp>
@@ -271,7 +272,11 @@ bool run_gui(AppConfig& app)
         }
         std::string err;
         const auto add = [&err](const std::string& e) { if (!e.empty()) err += (err.empty() ? "" : "\n  ") + e; };
-        if (!local.empty()) add(reset_interfaces(local, /*allow_privileged=*/true, graphical));
+        if (!local.empty()) {
+            const auto e = reset_interfaces(local, /*allow_privileged=*/true, graphical);
+            if (e.empty()) for (const auto& n : local) bus::reset(n);   // controller restarted: error active again
+            add(e);
+        }
         for (const auto& name : pcan_channels) add(pcan::reset_channel(name));
         for (const auto& name : vector_channels) add(vxl::reset_channel(name));
         for (const auto& [address, names] : remote)

@@ -1,6 +1,10 @@
 #include "TraceWindow.hpp"
 
+#include "compat/platform.hpp"
+#include "socket/BusStatus.hpp"
+
 #include <algorithm>
+#include <chrono>
 #include <format>
 #include <imgui.h>
 
@@ -24,6 +28,16 @@ static bool matches(uint32_t id, const CanFrame& frame, const std::string& q) {
     return false;
 }
 
+namespace {
+constexpr auto RECENT = std::chrono::seconds(10);   // an error stays red this long
+const ImVec4   COL_BUS_ERROR = ImVec4(0.92f, 0.22f, 0.16f, 1.0f);
+
+bool recent(const bus::Status& s)
+{
+    return s.last_time.time_since_epoch().count() != 0 && std::chrono::system_clock::now() - s.last_time < RECENT;
+}
+}   // namespace
+
 // ─── TraceWindow ──────────────────────────────────────────────────────────────
 
 TraceWindow::TraceWindow(std::string interface_name, GraphWindow& graph_window)
@@ -40,6 +54,65 @@ void TraceWindow::update(const CanFrame& frame)
 }
 
 const std::string& TraceWindow::interface_name() const { return set_.interface(); }
+
+bool TraceWindow::bus_alarm() const
+{
+    const auto s = bus::get(set_.interface());
+    return s && (s->problem() || recent(*s));
+}
+
+void TraceWindow::render_bus_footer()
+{
+    using namespace std::chrono;
+    const auto st = bus::get(set_.interface());
+    if (!st || !st->any()) return;
+    const bus::Status& s = *st;
+    const bool red = s.problem() || recent(s);
+
+    std::string text;
+    if (s.problem()) {
+        std::string state = bus::state_text(s.state);
+        std::ranges::transform(state, state.begin(), [](unsigned char c) { return std::toupper(c); });
+        text = state;
+    } else {
+        text = "Bus errors";
+    }
+    if (s.error_frames > 0) text += std::format("  |  {} error frame(s)", s.error_frames);
+    if (!s.last_error.empty()) {
+        const auto age = duration_cast<seconds>(system_clock::now() - s.last_time).count();
+        if (age < 60) {
+            text += std::format("  |  last: {} ({} s ago)", s.last_error, age);
+        } else {
+            const std::tm tm = platform::local_time(system_clock::to_time_t(s.last_time));
+            text += std::format("  |  last: {} at {:02}:{:02}:{:02}", s.last_error, tm.tm_hour, tm.tm_min, tm.tm_sec);
+        }
+    }
+    if (s.tx_errors >= 0 || s.rx_errors >= 0)
+        text += std::format("  |  TEC {} REC {}", std::max(s.tx_errors, 0), std::max(s.rx_errors, 0));
+
+    // red bar over the full width while there is a problem, grey text afterwards
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const float  h  = ImGui::GetFrameHeight();
+    const float  w  = ImGui::GetContentRegionAvail().x;
+    if (red) {
+        ImGui::GetWindowDrawList()->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h),
+                                                  ImGui::GetColorU32(ImVec4(COL_BUS_ERROR.x, COL_BUS_ERROR.y, COL_BUS_ERROR.z, 0.18f)),
+                                                  ImGui::GetStyle().FrameRounding);
+        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p0.x + h * 0.5f, p0.y + h * 0.5f), h * 0.22f,
+                                                    ImGui::GetColorU32(COL_BUS_ERROR));
+    }
+    ImGui::SetCursorScreenPos(ImVec2(p0.x + h, p0.y + ImGui::GetStyle().FramePadding.y));
+    if (red) ImGui::TextColored(COL_BUS_ERROR, "%s", text.c_str());
+    else     ImGui::TextDisabled("%s", text.c_str());
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("error active = normal, warning = an error counter >= 96, passive >= 128, bus off = no longer on the bus\n"
+                          "(Reset HW in the menu bar restarts the controller). Typical causes: wrong bit rate, missing\n"
+                          "termination (120 Ohm at both ends), no other node acknowledging (no ACK), wiring.");
+    const float bw = ImGui::CalcTextSize("Clear").x + ImGui::GetStyle().FramePadding.x * 2;
+    ImGui::SetCursorScreenPos(ImVec2(std::max(ImGui::GetItemRectMax().x + h, p0.x + w - bw), p0.y + ImGui::GetStyle().FramePadding.y));
+    if (ImGui::SmallButton("Clear")) bus::clear_errors(set_.interface());
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Forget the counted errors (the controller state stays)");
+}
 
 void TraceWindow::render()
 {
@@ -64,7 +137,10 @@ void TraceWindow::render_content()
         ImGuiTableFlags_Resizable    |
         ImGuiTableFlags_SizingStretchProp;
 
-    if (ImGui::BeginTable("trace", 5, table_flags)) {
+    // bus errors: one line at the bottom, the table above it
+    const auto  bus_st   = bus::get(set_.interface());
+    const float footer_h = bus_st && bus_st->any() ? ImGui::GetFrameHeightWithSpacing() : 0.0f;
+    if (ImGui::BeginTable("trace", 5, table_flags, ImVec2(0.0f, -footer_h))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("ID",     ImGuiTableColumnFlags_WidthFixed,   80.f);
         ImGui::TableSetupColumn("Name",   ImGuiTableColumnFlags_WidthStretch, 2.f);
@@ -134,6 +210,7 @@ void TraceWindow::render_content()
 
         ImGui::EndTable();
     }
+    if (footer_h > 0.0f) render_bus_footer();
 
     if (open_ctx_popup_) {
         ImGui::OpenPopup("##sig_ctx");

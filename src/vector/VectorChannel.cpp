@@ -2,6 +2,7 @@
 
 #include "compat/print.hpp"
 #include "setup/BitTiming.hpp"
+#include "socket/BusStatus.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -54,6 +55,8 @@ constexpr uint16_t XL_CAN_MSG_FLAG_TX_REQUEST    = 0x80;
 
 // V4 (CAN FD) events
 constexpr uint16_t XL_CAN_EV_TAG_RX_OK      = 0x0400;
+constexpr uint16_t XL_CAN_EV_TAG_RX_ERROR   = 0x0401;
+constexpr uint16_t XL_CAN_EV_TAG_TX_ERROR   = 0x0402;
 constexpr uint16_t XL_CAN_EV_TAG_TX_OK      = 0x0404;
 constexpr uint16_t XL_CAN_EV_TAG_CHIP_STATE = 0x0409;
 constexpr uint16_t XL_CAN_EV_TAG_TX_MSG     = 0x0440;
@@ -67,6 +70,7 @@ constexpr uint32_t XL_CAN_TXMSG_FLAG_BRS    = 0x0002;
 constexpr uint8_t XL_CHIPSTAT_BUSOFF        = 0x01;
 constexpr uint8_t XL_CHIPSTAT_ERROR_PASSIVE = 0x02;
 constexpr uint8_t XL_CHIPSTAT_ERROR_WARNING = 0x04;
+constexpr uint8_t XL_CHIPSTAT_ERROR_ACTIVE  = 0x08;
 
 struct CanMsg {
     uint32_t id;   // unsigned long (32 bit on Windows)
@@ -184,6 +188,7 @@ struct Api {
     XLstatus (__stdcall* can_receive)(XLportHandle, RxEvent*);
     XLstatus (__stdcall* can_transmit)(XLportHandle, XLaccess, unsigned*, void*);
     XLstatus (__stdcall* can_transmit_ex)(XLportHandle, XLaccess, unsigned, unsigned*, TxEvent*);
+    XLstatus (__stdcall* can_request_chip_state)(XLportHandle, XLaccess);   // optional (nullptr: not exported)
 };
 
 const Api* load_api(std::string* error)
@@ -202,7 +207,8 @@ const Api* load_api(std::string* error)
     const HMODULE dll = LoadLibraryExW(L"vxlapi64.dll", nullptr,
                                        LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
     if (!dll) {
-        if (error) *error = "vxlapi64.dll not found: install the Vector Driver Setup (or put vxlapi64.dll next to caneo.exe)";
+        if (error) *error = std::format("vxlapi64.dll not found: install the Vector driver package (with the XL Driver Library) from {} "
+                                        "(or put vxlapi64.dll next to caneo.exe)", DRIVER_URL);
         return nullptr;
     }
     bool ok = true;
@@ -225,9 +231,11 @@ const Api* load_api(std::string* error)
     get(api.can_receive, "xlCanReceive");
     get(api.can_transmit, "xlCanTransmit");
     get(api.can_transmit_ex, "xlCanTransmitEx");
+    api.can_request_chip_state = reinterpret_cast<decltype(api.can_request_chip_state)>(
+        reinterpret_cast<void*>(GetProcAddress(dll, "xlCanRequestChipState")));
     if (!ok) {
         FreeLibrary(dll);
-        if (error) *error = "vxlapi64.dll is too old (functions missing): update the Vector Driver Setup";
+        if (error) *error = std::format("vxlapi64.dll is too old (functions missing): update the Vector driver package from {}", DRIVER_URL);
         return nullptr;
     }
     if (const XLstatus s = api.open_driver(); s != XL_SUCCESS) {   // stays open for the whole process
@@ -280,12 +288,30 @@ std::vector<std::pair<ChannelInfo, ChannelConfig>> driver_channels(const Api& ap
     return out;
 }
 
-const char* bus_state_text(uint8_t s)
+bus::State bus_state(uint8_t s)
 {
-    if (s & XL_CHIPSTAT_BUSOFF) return "bus off";
-    if (s & XL_CHIPSTAT_ERROR_PASSIVE) return "error passive";
-    if (s & XL_CHIPSTAT_ERROR_WARNING) return "error warning";
-    return "error active";
+    if (s & XL_CHIPSTAT_BUSOFF) return bus::State::bus_off;
+    if (s & XL_CHIPSTAT_ERROR_PASSIVE) return bus::State::passive;
+    if (s & XL_CHIPSTAT_ERROR_WARNING) return bus::State::warning;
+    if (s & XL_CHIPSTAT_ERROR_ACTIVE) return bus::State::active;
+    return bus::State::unknown;
+}
+
+// XL_CAN_ERRC_* of an RX / TX error event (CAN FD interface)
+const char* error_code_text(uint8_t code)
+{
+    switch (code) {
+    case 1: return "bit error";
+    case 2: return "form error";
+    case 3: return "stuff error";
+    case 4: return "other error";
+    case 5: return "CRC error";
+    case 6: return "no ACK";
+    case 7: return "NACK error";
+    case 8: return "overload";
+    case 9: return "protocol exception";
+    default: return "error frame";
+    }
 }
 
 }   // namespace
@@ -308,7 +334,7 @@ struct Channel::Impl {
     int                     next_listener = 1;
     std::mutex              io_mutex;   // receive / transmit / reset
     std::optional<std::chrono::microseconds> offset;   // wall clock - hardware clock
-    uint8_t                 bus_state = 0;
+    std::chrono::steady_clock::time_point chip_requested{};
     std::jthread            reader;
 
     explicit Impl(const Api& a) : api(a) {}
@@ -368,6 +394,7 @@ struct Channel::Impl {
             return "cannot go on bus: " + error_text(api, s);
         active = true;
         offset.reset();
+        bus::reset(name);
         return {};
     }
 
@@ -384,11 +411,20 @@ struct Channel::Impl {
             std::chrono::duration_cast<std::chrono::system_clock::duration>(hw + *offset));
     }
 
-    void chip_state(uint8_t s)
+    // raw = busStatus, txErrorCounter, rxErrorCounter (XL_CHIP_STATE / XL_CAN_EV_CHIP_STATE)
+    void chip_state(const uint8_t* raw)
     {
-        if (s == bus_state) return;
-        bus_state = s;
-        std::println(stderr, "{}: {}", name, bus_state_text(s));
+        if (const auto st = bus_state(raw[0]); st != bus::State::unknown) bus::report_state(name, st, raw[1], raw[2]);
+    }
+
+    // The driver sends a chip state event on request only: ask every 500 ms (answer comes through the queue).
+    void request_chip_state()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (!api.can_request_chip_state || now - chip_requested < std::chrono::milliseconds(500)) return;
+        chip_requested = now;
+        std::lock_guard lock(io_mutex);
+        if (active) api.can_request_chip_state(port, mask);
     }
 
     // Next event of the receive queue. Returns the status; `frame` is set for data frames only.
@@ -401,9 +437,13 @@ struct Channel::Impl {
             Padded<RxEvent> ev;
             const XLstatus s = api.can_receive(port, &ev.v);
             if (s != XL_SUCCESS) return s;
-            if (ev.v.tag == XL_CAN_EV_TAG_CHIP_STATE) chip_state(ev.v.data.raw[0]);
+            if (ev.v.tag == XL_CAN_EV_TAG_CHIP_STATE) chip_state(ev.v.data.raw);
+            if (ev.v.tag == XL_CAN_EV_TAG_RX_ERROR || ev.v.tag == XL_CAN_EV_TAG_TX_ERROR)
+                bus::report_error(name, std::format("{}{}", error_code_text(ev.v.data.raw[0]),
+                                                    ev.v.tag == XL_CAN_EV_TAG_TX_ERROR ? " (TX)" : ""));
             if (ev.v.tag != XL_CAN_EV_TAG_RX_OK && ev.v.tag != XL_CAN_EV_TAG_TX_OK) return s;
             const auto& m = ev.v.data.msg;
+            if (m.msg_flags & XL_CAN_RXMSG_FLAG_EF) bus::report_error(name, "error frame");
             if (m.msg_flags & (XL_CAN_RXMSG_FLAG_RTR | XL_CAN_RXMSG_FLAG_EF)) return s;
             const bool ext = (m.can_id & XL_CAN_EXT_MSG_ID) != 0;
             out.id  = m.can_id & (ext ? 0x1FFFFFFFu : 0x7FFu);
@@ -417,10 +457,11 @@ struct Channel::Impl {
             unsigned count = 1;
             const XLstatus s = api.receive(port, &count, &ev.v);
             if (s != XL_SUCCESS) return s;
-            if (ev.v.tag == XL_CHIP_STATE) chip_state(ev.v.data.raw[0]);
+            if (ev.v.tag == XL_CHIP_STATE) chip_state(ev.v.data.raw);
             if (ev.v.tag != XL_RECEIVE_MSG) return s;
             const auto& m = ev.v.data.msg;
             if (m.flags & XL_CAN_MSG_FLAG_OVERRUN) std::println(stderr, "{}: receive queue overrun", name);
+            if (m.flags & XL_CAN_MSG_FLAG_ERROR_FRAME) bus::report_error(name, "error frame");
             if (m.flags & (XL_CAN_MSG_FLAG_ERROR_FRAME | XL_CAN_MSG_FLAG_REMOTE_FRAME | XL_CAN_MSG_FLAG_TX_REQUEST)) return s;
             const bool ext = (m.id & XL_CAN_EXT_MSG_ID) != 0;
             out.id = m.id & (ext ? 0x1FFFFFFFu : 0x7FFu);
@@ -443,6 +484,7 @@ struct Channel::Impl {
         XLstatus reported = XL_SUCCESS;
         while (!stop.stop_requested()) {
             WaitForSingleObject(event, 100);
+            request_chip_state();
             // bounded, so that a flood cannot keep us from seeing the stop request
             for (int i = 0; i < 4000 && !stop.stop_requested(); ++i) {
                 std::optional<Frame> frame;
@@ -580,9 +622,9 @@ std::string Channel::reset()
     impl_->active = false;
     if (const XLstatus s = impl_->api.activate_channel(impl_->port, impl_->mask, XL_BUS_TYPE_CAN, 0); s != XL_SUCCESS)
         return impl_->name + ": cannot go on bus: " + error_text(impl_->api, s);
-    impl_->active    = true;
-    impl_->bus_state = 0;
+    impl_->active = true;
     impl_->offset.reset();
+    bus::reset(impl_->name);
     return {};
 }
 

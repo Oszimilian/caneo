@@ -10,6 +10,12 @@ message RawCanFrame {
   int64  timestamp_us = 5;
   bool   fd           = 6;  // CAN FD frame
   bool   brs          = 7;  // CAN FD bit rate switch
+  // Bus status event of the server's channel instead of a frame (can_id 0xFFFFFFFF, no data; old clients and XCP skip it)
+  bool   bus_event    = 8;
+  uint32 bus_state    = 9;   // 0 unknown (= channel reset), 1 error active, 2 warning, 3 passive, 4 bus off
+  string bus_error    = 10;  // the error of this event; empty = state change only
+  int32  tx_errors    = 11;  // controller error counters, -1 = not reported
+  int32  rx_errors    = 12;
 }
 
 message SubscribeRequest {

@@ -1,6 +1,7 @@
 #include "PcanChannel.hpp"
 
 #include "compat/print.hpp"
+#include "socket/BusStatus.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -39,6 +40,8 @@ constexpr Status ERR_ANYBUS     = ERR_BUSLIGHT | ERR_BUSHEAVY | ERR_BUSOFF | ERR
 constexpr Status ERR_CAUTION    = 0x2000000;
 
 constexpr uint8_t  PARAM_RECEIVE_EVENT           = 0x03;
+constexpr uint8_t  PARAM_ALLOW_ERROR_FRAMES      = 0x20;
+constexpr uint32_t PARAMETER_ON                  = 0x01;
 constexpr uint8_t  PARAM_ATTACHED_CHANNELS_COUNT = 0x2A;
 constexpr uint8_t  PARAM_ATTACHED_CHANNELS       = 0x2B;
 constexpr uint32_t CHANNEL_OCCUPIED              = 0x02;
@@ -76,6 +79,7 @@ struct Api {
     Status (__stdcall* get_value)(Handle, uint8_t, void*, uint32_t);
     Status (__stdcall* set_value)(Handle, uint8_t, void*, uint32_t);
     Status (__stdcall* get_error_text)(Status, uint16_t, char*);
+    Status (__stdcall* get_status)(Handle);
 };
 
 const Api* load_api(std::string* error)
@@ -89,7 +93,7 @@ const Api* load_api(std::string* error)
     const HMODULE dll = LoadLibraryExW(L"PCANBasic.dll", nullptr,
                                        LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
     if (!dll) {
-        if (error) *error = "PCANBasic.dll not found: install the PEAK device driver setup (with PCAN-Basic)";
+        if (error) *error = std::format("PCANBasic.dll not found: install the PEAK device driver setup (with PCAN-Basic) from {}", DRIVER_URL);
         return nullptr;
     }
     bool ok = true;
@@ -107,9 +111,10 @@ const Api* load_api(std::string* error)
     get(api.get_value, "CAN_GetValue");
     get(api.set_value, "CAN_SetValue");
     get(api.get_error_text, "CAN_GetErrorText");
+    get(api.get_status, "CAN_GetStatus");
     if (!ok) {
         FreeLibrary(dll);
-        if (error) *error = "PCANBasic.dll is too old (functions missing): update the PEAK driver setup";
+        if (error) *error = std::format("PCANBasic.dll is too old (functions missing): update the PEAK device driver setup from {}", DRIVER_URL);
         return nullptr;
     }
     loaded = true;
@@ -149,6 +154,7 @@ struct Channel::Impl {
     int                     next_listener = 1;
     std::mutex              io_mutex;   // read / write / reset
     std::optional<std::chrono::microseconds> offset;   // wall clock - hardware clock
+    std::chrono::steady_clock::time_point    status_polled{};
     std::jthread            reader;
 
     explicit Impl(const Api& a) : api(a) {}
@@ -183,8 +189,12 @@ struct Channel::Impl {
             api.uninitialize(handle);
             return "cannot set the receive event: " + error_text(api, e);
         }
+        // error frames come in as MSG_ERRFRAME (counted in the bus status); not every device / driver has it
+        uint32_t on = PARAMETER_ON;
+        api.set_value(handle, PARAM_ALLOW_ERROR_FRAMES, &on, sizeof(on));
         initialised = true;
         offset.reset();
+        bus::reset(name);
         return {};
     }
 
@@ -230,6 +240,7 @@ struct Channel::Impl {
             us   = t.micros + 1000ull * t.millis + 0x100000000ull * 1000ull * t.millis_overflow;
         }
         if ((s & ERR_QRCVEMPTY) || (s & ~ERR_ANYBUS) != 0) return s;   // nothing read
+        if (type & MSG_ERRFRAME) bus::report_error(name, "error frame");
         if (type & (MSG_STATUS | MSG_ERRFRAME | MSG_RTR)) return s;
         Frame out;
         out.id  = id & (type & MSG_EXTENDED ? 0x1FFFFFFFu : 0x7FFu);
@@ -247,11 +258,32 @@ struct Channel::Impl {
         for (const auto& [id, fn] : listeners) fn(f);
     }
 
+    // Controller state (CAN_GetStatus) -> bus status, at most every 100 ms.
+    void poll_status()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - status_polled < std::chrono::milliseconds(100)) return;
+        status_polled = now;
+        Status s;
+        {
+            std::lock_guard lock(io_mutex);
+            if (!initialised) return;
+            s = api.get_status(handle);
+        }
+        if ((s & ~ERR_ANYBUS) != 0) return;   // not a bus state (e.g. adapter unplugged): reported by run()
+        bus::State st = bus::State::active;
+        if (s & ERR_BUSOFF)                         st = bus::State::bus_off;
+        else if (s & ERR_BUSPASSIVE)                st = bus::State::passive;
+        else if (s & (ERR_BUSHEAVY | ERR_BUSLIGHT)) st = bus::State::warning;
+        bus::report_state(name, st);
+    }
+
     void run(std::stop_token stop)
     {
         Status reported = ERR_OK;
         while (!stop.stop_requested()) {
             WaitForSingleObject(event, 100);
+            poll_status();
             // bounded, so that a repeating error status cannot keep us from seeing the stop request
             for (int i = 0; i < 2000 && !stop.stop_requested(); ++i) {
                 std::optional<Frame> frame;
@@ -262,7 +294,8 @@ struct Channel::Impl {
                     reported = ERR_OK;
                     continue;
                 }
-                if (s != reported) std::println(stderr, "{}: {}", name, error_text(api, s));
+                // bus states (light / heavy / passive / off) are reported by poll_status()
+                if (s != reported && (s & ~ERR_ANYBUS) != 0) std::println(stderr, "{}: {}", name, error_text(api, s));
                 reported = s;
                 if ((s & ~ERR_ANYBUS) != 0) {   // e.g. adapter unplugged: don't spin
                     std::this_thread::sleep_for(std::chrono::milliseconds(200));
