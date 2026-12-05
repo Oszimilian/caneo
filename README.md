@@ -1,5 +1,7 @@
 # caneo
 
+This Repo is manly build by AI!
+
 **A CAN bus tool for Linux and Windows:** live trace with DBC decoding, plots, sending, block-diagram flows,
 MCAP / BLF logging with an offline viewer, XCP measurement and calibration, a DBC editor, remote channels over
 gRPC, and UDP / protobuf for Ethernet. One file to run, one YAML file for the whole setup.
