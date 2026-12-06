@@ -6,10 +6,13 @@
 //   caneo_xcp_test --iface vcan0 --tx 0x7F0 --rx 0x7F1 [--fd] [--nopad] (--elf <file> | --a2l <file>)
 //                  [--read <var>]... [--write <var>=<value>]... [--poll <var>]... [--daq <var>:<event>]...
 //                  [--seconds N]
+//   caneo_xcp_test --iface vcan0 ... --flash <image.bin|.hex|.s19> [--flash-addr 0x0] [--flash-clear N] [--no-reset]
+//                  firmware update (PROGRAM_START / CLEAR / PROGRAM / RESET), e.g. against scripts/xcp_sim.py --pgm
 //   --grpc host:port: XCP through a caneo --grpc_server (e.g. the Pi), --iface = the channel on the server
 #include "xcp/XcpGrpcTransport.hpp"
 #include "xcp/A2lReader.hpp"
 #include "xcp/ElfReader.hpp"
+#include "xcp/Firmware.hpp"
 #include "xcp/XcpMaster.hpp"
 #include "compat/print.hpp"
 
@@ -121,6 +124,25 @@ static int selftest()
     try { parse_a2l("/begin PROJECT x /end MODULE"); } catch (const std::exception&) { bad = true; }
     check(bad, "a2l syntax error detected");
 
+    // firmware images
+    try {
+        // Intel HEX: extended linear address 0x0800, 4 bytes at 0x08000000, 2 bytes at 0x08000006 (gap of 2)
+        const auto h = parse_firmware(":020000040800F2\n:0400000001020304F2\n:020006000506ED\n:00000001FF\n", "hex");
+        check(h.base == 0x08000000 && h.data == std::vector<uint8_t>{1, 2, 3, 4, 0xFF, 0xFF, 5, 6} && h.gap_bytes == 2,
+              std::format("intel hex ({})", h));
+        // S-record (S1, 16 bit address 0x0010) + header + S9
+        const auto r = parse_firmware("S00600004844521B\nS1070010AABBCCDDDA\nS9030000FC\n", "srec");
+        check(r.base == 0x10 && r.data == std::vector<uint8_t>{0xAA, 0xBB, 0xCC, 0xDD}, std::format("s-record ({})", r));
+        FirmwareImage c;
+        c.data = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
+        check(c.crc32() == 0xCBF43926u, "crc32 check value");
+    } catch (const std::exception& ex) {
+        check(false, std::format("firmware parse: {}", ex.what()));
+    }
+    bad = false;
+    try { parse_firmware(":0400000001020304F3\n", "hex"); } catch (const std::exception&) { bad = true; }
+    check(bad, "intel hex checksum error detected");
+
     std::puts(failures ? "selftest FAILED" : "selftest ok");
     return failures ? 1 : 0;
 }
@@ -149,6 +171,8 @@ int main(int argc, char* argv[])
     std::vector<std::pair<std::string, double>> writes;
     std::vector<std::pair<std::string, int>> daqs;
     double seconds = 2.0;
+    std::string flash_path;
+    XcpFlashOptions flash_opt;
     std::string filter;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const auto next = [&] { return i + 1 < args.size() ? args[++i] : std::string{}; };
@@ -165,6 +189,10 @@ int main(int argc, char* argv[])
         else if (a == "--read") reads.push_back(next());
         else if (a == "--poll") polls.push_back(next());
         else if (a == "--seconds") seconds = std::stod(next());
+        else if (a == "--flash") flash_path = next();
+        else if (a == "--flash-addr") flash_opt.address = std::stoull(next(), nullptr, 0);
+        else if (a == "--flash-clear") flash_opt.clear_size = static_cast<uint32_t>(std::stoul(next(), nullptr, 0));
+        else if (a == "--no-reset") flash_opt.reset = false;
         else if (a == "--write") {
             const auto s = next();
             const auto eq = s.find('=');
@@ -174,6 +202,25 @@ int main(int argc, char* argv[])
             const auto c = s.rfind(':');
             daqs.emplace_back(s.substr(0, c), std::stoi(s.substr(c + 1)));
         } else filter = a;
+    }
+
+    if (!flash_path.empty()) {   // firmware update only
+        const FirmwareImage fw = load_firmware(flash_path);
+        std::println("{} -> {} @ 0x{:X}", fw, target.interface, flash_opt.address);
+        XcpMaster m(target);
+        if (!target.grpc.empty())
+            m.set_transport_factory([](const XcpTargetConfig& c) -> std::unique_ptr<XcpTransport> {
+                return std::make_unique<XcpGrpcTransport>(c.interface, c.grpc, c.interface, c.tx_id, c.rx_id, c.fd, c.pad);
+            });
+        m.flash(fw.data, flash_opt);
+        XcpFlashProgress p;
+        do {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            p = m.flash_progress();
+            for (const auto& msg : m.take_messages()) std::println("  {}", msg);
+        } while (p.active);
+        std::println("{}", p);
+        return p.ok ? 0 : 1;
     }
 
     ElfImage img;

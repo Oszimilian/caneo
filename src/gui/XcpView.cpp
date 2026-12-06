@@ -2,6 +2,7 @@
 #include "xcp/XcpGrpcTransport.hpp"
 
 #include "AppState.hpp"
+#include "compat/platform.hpp"
 
 #include <imgui.h>
 #include <imgui_stdlib.h>
@@ -96,6 +97,8 @@ XcpConfig XcpView::snapshot() const
     c.measure = measure_;
     for (const auto& p : plots_) c.plots.push_back(p.names);
     if (c.plots.size() == 1 && c.plots.front().empty()) c.plots.clear();
+    c.firmware = fw_path_;
+    if (const auto a = parse_value(fw_addr_text_, nullptr); a && *a >= 0) c.firmware_address = static_cast<uint64_t>(*a);
     return c;
 }
 
@@ -111,6 +114,12 @@ void XcpView::apply_config()
     for (const auto& names : c.plots) plots_.push_back(Plot{names});
     if (plots_.empty()) plots_.emplace_back();
     active_plot_ = 0;
+    fw_addr_text_ = std::format("0x{:X}", c.firmware_address);
+    if (c.firmware != fw_path_) {
+        fw_path_ = c.firmware;
+        fw_.reset();
+        fw_error_.clear();
+    }
     const bool elf = !c.elf.empty() && c.elf != elf_path_;
     const bool a2l = !c.a2l.empty() && c.a2l != a2l_path_;
     if (elf) load_elf(c.elf);
@@ -212,13 +221,14 @@ std::string XcpView::display_name(const std::string& name) const
 
 // ── measuring ────────────────────────────────────────────────────────────────
 
-void XcpView::connect()
+bool XcpView::make_master()
 {
     const auto* t = target();
-    if (!t) return;
-    if (t->grpc.empty() && !interface_up(t->interface)) {
+    if (!t) return false;
+    // SocketCAN channels must be up; PCAN / Vector channels are opened by the transport itself
+    if (platform::has_socketcan && t->grpc.empty() && !t->pcan && !t->vector && !interface_up(t->interface)) {
         log_.push_back(std::format("{} is down - press Start in the menu bar first", t->interface));
-        return;
+        return false;
     }
     target_name_ = t->name;
     master_.reset();
@@ -233,9 +243,20 @@ void XcpView::connect()
         master_->set_transport_factory([](const XcpTargetConfig& c) -> std::unique_ptr<XcpTransport> {
             return std::make_unique<XcpGrpcTransport>(c.interface, c.grpc, c.remote, c.tx_id, c.rx_id, c.fd, c.pad);
         });
+    return true;
+}
+
+void XcpView::connect()
+{
+    if (!make_master()) return;
     master_->connect();
     push_measurements();
     live_ = true;
+}
+
+bool XcpView::flashing() const
+{
+    return master_ && master_->flash_progress().active;
 }
 
 void XcpView::on_sample(const std::string& name, double t, double v)
@@ -354,8 +375,9 @@ void XcpView::render_menu_items()
     if (ImGui::MenuItem("Reload A2L", nullptr, false, !a2l_path_.empty())) load_a2l(a2l_path_);
     if (ImGui::MenuItem("Close A2L (variables from the ELF)", nullptr, false, !a2l_path_.empty())) close_a2l();
     ImGui::Separator();
+    if (ImGui::MenuItem("Firmware update...", nullptr, false, target() != nullptr)) open_flash_dialog();
     const bool connected = master_ && master_->state() != XcpMaster::State::Disconnected;
-    if (ImGui::MenuItem(connected ? "Disconnect" : "Connect", nullptr, false, target() != nullptr)) {
+    if (ImGui::MenuItem(connected ? "Disconnect" : "Connect", nullptr, false, target() != nullptr && !flashing())) {
         if (connected) master_->disconnect();
         else connect();
     }
@@ -394,6 +416,7 @@ void XcpView::render()
             ImGui::EndTable();
         }
         render_edit_popup();
+        render_flash_popup();
 
         if (open_browser_ == Browse::Elf) {
             // executables without extension (e.g. _BUILD/linux/model) are recognised by the ELF magic
@@ -428,7 +451,7 @@ void XcpView::render_toolbar()
         ImGui::SetNextItemWidth(em * 12);
         if (ImGui::BeginCombo("##target", t ? t->name.c_str() : "")) {
             for (const auto& o : targets)
-                if (ImGui::Selectable(o.name.c_str(), t && o.name == t->name)) {
+                if (ImGui::Selectable(o.name.c_str(), t && o.name == t->name) && !flashing()) {
                     if (master_) master_.reset();
                     target_name_ = o.name;
                 }
@@ -442,10 +465,16 @@ void XcpView::render_toolbar()
         const auto st = master_ ? master_->state() : XcpMaster::State::Disconnected;
         const bool active = st == XcpMaster::State::Connected || st == XcpMaster::State::Connecting ||
                             st == XcpMaster::State::Error;
+        ImGui::BeginDisabled(flashing());
         if (ImGui::Button(active ? "Disconnect" : "Connect", ImVec2(em * 6.5f, 0))) {
             if (active) master_->disconnect();
             else connect();
         }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button(flashing() ? "Firmware (running)..." : "Firmware...")) open_flash_dialog();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Firmware update over XCP (PROGRAM_START, PROGRAM_CLEAR, PROGRAM, PROGRAM_RESET)");
         ImGui::SameLine();
         const ImVec4 col = st == XcpMaster::State::Connected ? COL_OK : st == XcpMaster::State::Error ? COL_ERROR : COL_WARN;
         ImGui::TextColored(col, "%s", master_ ? master_->status().c_str() : "not connected");
@@ -1179,6 +1208,183 @@ void XcpView::render_edit_popup()
                 edit_error_ = e.what();
             }
         }
+    }
+    ImGui::EndPopup();
+}
+
+// ── firmware update ──────────────────────────────────────────────────────────
+
+void XcpView::load_firmware_file(const std::string& path)
+{
+    fw_path_ = path;
+    fw_.reset();
+    fw_error_.clear();
+    if (path.empty()) return;
+    try {
+        fw_ = load_firmware(expand_path(path).string());
+    } catch (const std::exception& e) {
+        fw_error_ = e.what();
+    }
+}
+
+void XcpView::render_flash_popup()
+{
+    if (open_flash_) {
+        ImGui::OpenPopup("Firmware update##xcp");
+        open_flash_ = false;
+        fw_confirm_ = false;
+        if (!fw_ && fw_error_.empty() && !fw_path_.empty()) load_firmware_file(fw_path_);
+    }
+    const float em = ImGui::GetFontSize();
+    ImGui::SetNextWindowSize(ImVec2(em * 38, 0), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal("Firmware update##xcp", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+
+    const auto* t        = target();
+    const auto  progress = master_ ? master_->flash_progress() : XcpFlashProgress{};
+    const bool  running  = progress.active;
+
+    if (t) {
+        ImGui::Text("Target: %s", t->name.c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("(%s, master -> slave 0x%X, slave -> master 0x%X%s)", t->interface.c_str(), t->tx_id, t->rx_id,
+                            t->fd ? ", CAN FD" : "");
+    } else {
+        ImGui::TextColored(COL_WARN, "No XCP block configured (Settings > Channels).");
+    }
+    ImGui::TextDisabled("CONNECT -> PROGRAM_START -> SET_MTA -> PROGRAM_CLEAR -> SET_MTA -> PROGRAM ... -> PROGRAM(0) -> PROGRAM_RESET");
+    ImGui::Separator();
+
+    ImGui::BeginDisabled(running);
+    // image
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Image");
+    ImGui::SameLine(em * 9);
+    ImGui::SetNextItemWidth(em * 21);
+    if (ImGui::InputTextWithHint("##fw_path", ".bin / .hex / .s19", &fw_path_, ImGuiInputTextFlags_EnterReturnsTrue))
+        load_firmware_file(fw_path_);
+    ImGui::SameLine();
+    if (ImGui::Button("Browse..."))
+        fw_browser_.open("Firmware image", FileBrowser::Mode::Open,
+                         {".bin", ".hex", ".ihex", ".s19", ".s28", ".s37", ".srec", ".mot"},
+                         fw_path_.empty() ? std::filesystem::path{} : expand_path(fw_path_));
+    ImGui::SameLine();
+    ImGui::BeginDisabled(fw_path_.empty());
+    if (ImGui::Button("Reload##fw")) load_firmware_file(fw_path_);
+    ImGui::EndDisabled();
+    if (const auto chosen = fw_browser_.render()) load_firmware_file(chosen->string());
+
+    ImGui::Dummy(ImVec2(em * 8, 0));
+    ImGui::SameLine(em * 9);
+    if (!fw_error_.empty()) ImGui::TextColored(COL_ERROR, "%s", fw_error_.c_str());
+    else if (fw_) {
+        ImGui::TextDisabled("%s, %zu bytes, CRC32 %08X", fw_->format.c_str(), fw_->data.size(), fw_->crc32());
+        if (fw_->format != "binary") {
+            ImGui::Dummy(ImVec2(em * 8, 0));
+            ImGui::SameLine(em * 9);
+            ImGui::TextDisabled("file addresses 0x%llX..0x%llX%s", static_cast<unsigned long long>(fw_->base),
+                                static_cast<unsigned long long>(fw_->base + fw_->data.size()),
+                                fw_->gap_bytes ? std::format(", {} gap bytes = 0xFF", fw_->gap_bytes).c_str() : "");
+            if (fw_->base != 0) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("use as start address")) fw_addr_text_ = std::format("0x{:X}", fw_->base);
+            }
+        }
+    } else ImGui::TextDisabled("no image loaded");
+
+    // options
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Start address");
+    ImGui::SameLine(em * 9);
+    ImGui::SetNextItemWidth(em * 10);
+    ImGui::InputText("##fw_addr", &fw_addr_text_);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("MTA of PROGRAM_CLEAR and PROGRAM. 0 = the bootloader counts from the start of the application area.");
+    ImGui::SameLine();
+    ImGui::TextDisabled("address extension %d", t ? t->addr_ext : 0);
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Erase size");
+    ImGui::SameLine(em * 9);
+    ImGui::SetNextItemWidth(em * 10);
+    ImGui::InputTextWithHint("##fw_clear", fw_ ? std::format("{} (image)", fw_->data.size()).c_str() : "image size",
+                             &fw_clear_text_);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Range of PROGRAM_CLEAR in bytes (e.g. 0x40000). Empty = image size.");
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Timeouts");
+    ImGui::SameLine(em * 9);
+    ImGui::SetNextItemWidth(em * 7);
+    ImGui::InputInt("ms erase##fw", &fw_clear_timeout_ms_, 0);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(em * 5);
+    ImGui::InputInt("ms per PROGRAM##fw", &fw_program_timeout_ms_, 0);
+    fw_clear_timeout_ms_   = std::clamp(fw_clear_timeout_ms_, 100, 600'000);
+    fw_program_timeout_ms_ = std::clamp(fw_program_timeout_ms_, 10, 60'000);
+
+    ImGui::Dummy(ImVec2(em * 8, 0));
+    ImGui::SameLine(em * 9);
+    ImGui::Checkbox("PROGRAM_RESET at the end (start the new firmware)", &fw_reset_);
+    ImGui::EndDisabled();
+
+    // validation
+    std::string problem;
+    const auto  addr  = parse_value(fw_addr_text_, nullptr);
+    const auto  clear = fw_clear_text_.empty() ? std::optional<double>(0.0) : parse_value(fw_clear_text_, nullptr);
+    if (!t) problem = "no target";
+    else if (!fw_) problem = "no image";
+    else if (!addr || *addr < 0 || *addr > 4294967295.0 || *addr != std::floor(*addr)) problem = "start address: 0 .. 0xFFFFFFFF";
+    else if (!clear || *clear < 0 || *clear > 4294967295.0 || *clear != std::floor(*clear)) problem = "erase size: a number of bytes";
+    else if (*clear != 0 && *clear < static_cast<double>(fw_->data.size())) problem = "the erase size is smaller than the image";
+
+    ImGui::Separator();
+    // progress
+    if (progress.active || progress.done) {
+        const float frac = progress.total ? static_cast<float>(progress.sent) / static_cast<float>(progress.total) : 0.0f;
+        const double rate = progress.seconds > 0 ? progress.sent / 1000.0 / progress.seconds : 0.0;
+        ImGui::ProgressBar(frac, ImVec2(-1, 0), std::format("{} / {} bytes  ({:.1f} kB/s)", progress.sent, progress.total, rate).c_str());
+        if (progress.done && progress.ok) ImGui::TextColored(COL_OK, "%s (%.1f s)", progress.phase.c_str(), progress.seconds);
+        else if (progress.done) ImGui::TextColored(COL_ERROR, "failed: %s", progress.error.c_str());
+        else ImGui::Text("%s ...", progress.phase.c_str());
+    }
+
+    if (!fw_start_error_.empty() && !running) ImGui::TextColored(COL_ERROR, "%s", fw_start_error_.c_str());
+    if (running) {
+        if (ImGui::Button("Cancel", ImVec2(em * 6, 0))) master_->cancel_flash();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stops after the current PROGRAM. The ECU stays in programming mode.");
+        ImGui::SameLine();
+        if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
+        ImGui::SameLine();
+        ImGui::TextDisabled("(the update continues in the background)");
+    } else if (fw_confirm_) {
+        ImGui::TextColored(COL_WARN, "The flash of the ECU is erased and programmed. Keep the power and the bus connected.");
+        if (ImGui::Button("Program now", ImVec2(em * 8, 0))) {
+            fw_confirm_ = false;
+            if (!make_master()) fw_start_error_ = log_.empty() ? "cannot open the target" : log_.back();
+            else {
+                fw_start_error_.clear();
+                XcpFlashOptions o;
+                o.address            = static_cast<uint64_t>(*addr);
+                o.ext                = static_cast<uint8_t>(t->addr_ext);
+                o.clear_size         = static_cast<uint32_t>(*clear);
+                o.clear_timeout_ms   = fw_clear_timeout_ms_;
+                o.program_timeout_ms = fw_program_timeout_ms_;
+                o.reset              = fw_reset_;
+                log_.push_back(std::format("firmware update: {} -> {} @ 0x{:X}", *fw_, t->name, o.address));
+                master_->flash(fw_->data, o);
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Back")) fw_confirm_ = false;
+    } else {
+        ImGui::BeginDisabled(!problem.empty());
+        if (ImGui::Button("Program...", ImVec2(em * 8, 0))) fw_confirm_ = true;
+        ImGui::EndDisabled();
+        if (!problem.empty()) {
+            ImGui::SameLine();
+            ImGui::TextColored(COL_WARN, "%s", problem.c_str());
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Close") || (ImGui::IsKeyPressed(ImGuiKey_Escape) && !fw_browser_.is_open())) ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
 }

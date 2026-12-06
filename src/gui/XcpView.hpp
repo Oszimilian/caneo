@@ -4,6 +4,7 @@
 #include "config/Config.hpp"
 #include "xcp/A2lReader.hpp"
 #include "xcp/ElfReader.hpp"
+#include "xcp/Firmware.hpp"
 #include "xcp/XcpMaster.hpp"
 
 #include <deque>
@@ -12,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <sstream>
@@ -35,6 +37,7 @@ public:
     void render();   // every frame in XCP mode
     void open_elf_dialog() { open_browser_ = Browse::Elf; }
     void open_a2l_dialog() { open_browser_ = Browse::A2l; }
+    void open_flash_dialog() { open_flash_ = true; }
     void render_menu_items();   // "XCP" menu of the menu bar
     void shutdown() { master_.reset(); }   // stops the XCP worker (before the log goes away)
 
@@ -70,6 +73,7 @@ private:
     const ElfImage* vars() const { return image_ ? image_.get() : elf_.get(); }   // what the tree shows
     const ElfVariable* find(const std::string& name) const { return vars() ? vars()->find(name) : nullptr; }
     std::string display_name(const std::string& name) const;   // A2L: LONG_IDENTIFIER, else the name
+    bool make_master();   // master for the current target (not connected yet); false if there is none / it is down
     void connect();
     void push_measurements();
     void measure(const std::string& name, int event);
@@ -89,6 +93,9 @@ private:
     void render_tree();
     void render_var_menu(const ElfVariable& v);
     void render_edit_popup();
+    void render_flash_popup();
+    void load_firmware_file(const std::string& path);
+    bool flashing() const;
     void render_log();
 
     AppState& state_;
@@ -133,6 +140,20 @@ private:
     // edit dialog
     bool        open_edit_ = false;
     std::string edit_name_, edit_text_, edit_error_;
+
+    // firmware update dialog
+    bool                         open_flash_ = false;
+    std::string                  fw_path_;
+    std::optional<FirmwareImage> fw_;
+    std::string                  fw_error_;
+    std::string                  fw_addr_text_ = "0x0";
+    std::string                  fw_clear_text_;           // empty = image size
+    int                          fw_clear_timeout_ms_ = 30'000;
+    int                          fw_program_timeout_ms_ = 1'000;
+    bool                         fw_reset_ = true;
+    bool                         fw_confirm_ = false;      // "really program?" step
+    std::string                  fw_start_error_;          // target could not be opened
+    FileBrowser                  fw_browser_;
 
     std::deque<std::string> log_;
     bool                    show_log_ = true;

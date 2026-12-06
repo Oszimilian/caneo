@@ -308,6 +308,8 @@ struct XcpConfig {
     int                                   poll_ms = 50;
     std::vector<XcpMeasureConfig>         measure;
     std::vector<std::vector<std::string>> plots;      // variable names per plot
+    std::string                           firmware;          // last image of "Firmware update" (.bin / .hex / .s19)
+    uint64_t                              firmware_address = 0;   // SET_MTA address of PROGRAM_CLEAR / PROGRAM
 
     bool operator==(const XcpConfig&) const = default;
 };

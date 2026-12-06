@@ -65,7 +65,7 @@ pipeline:
       baudrate: 1000000
       virtual: false
       fd: true
-      data_baudrate: 1000000
+      data_baudrate: 5000000
     - id: 19
       type: decode
       x: 1026.1814
@@ -577,3 +577,12 @@ debug_flows:
       - [27, 0, 26, 10]
       - [28, 0, 26, 11]
       - [33, 0, 26, 12]
+xcp:
+  target: ECU 2
+  elf: ""
+  poll_ms: 50
+  measure:
+    []
+  plots:
+    []
+  firmware: /home/maximilian/MABY/REALTIME/_BUILD/am263p4/maby.mcelf

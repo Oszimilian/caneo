@@ -63,6 +63,27 @@ struct XcpSlaveInfo {
     int         max_odt_entry = 0;
 };
 
+// Firmware update (XcpMaster::flash): CONNECT -> PROGRAM_START -> SET_MTA(address) -> PROGRAM_CLEAR(size)
+// -> SET_MTA(address) -> PROGRAM(<= MAX_CTO_PGM - 2 bytes) ... -> PROGRAM(0) -> PROGRAM_RESET
+struct XcpFlashOptions {
+    uint64_t address          = 0;        // SET_MTA before PROGRAM_CLEAR and PROGRAM
+    uint8_t  ext              = 0;        // address extension
+    uint32_t clear_size       = 0;        // PROGRAM_CLEAR range, 0 = image size
+    int      clear_timeout_ms = 30'000;   // erasing flash takes long (EV_CMD_PENDING restarts it)
+    int      program_timeout_ms = 1'000;  // per PROGRAM
+    bool     reset            = true;     // PROGRAM_RESET at the end (the ECU starts the new firmware)
+};
+
+struct XcpFlashProgress {
+    bool        active = false;           // running
+    bool        done   = false;           // finished (ok or not)
+    bool        ok     = false;
+    std::string phase;                    // "erasing", "programming", ...
+    std::string error;
+    std::size_t sent = 0, total = 0;      // image bytes
+    double      seconds = 0.0;            // since the start
+};
+
 // XCP master (ASAM MCD-1 XCP 1.x) on CAN / CAN FD. All bus traffic runs on an own worker thread; the public
 // functions only queue requests and are safe to call from the GUI thread.
 //   - polling: SHORT_UPLOAD of every polled variable every poll_ms
@@ -92,6 +113,10 @@ public:
     void write(XcpVar var, double value);
     // Reads one value once (-> sample fn).
     void read(XcpVar var);
+    // Firmware update of `image` (see XcpFlashOptions); connects first. Ends disconnected (the ECU restarts).
+    void flash(std::vector<uint8_t> image, XcpFlashOptions options);
+    void cancel_flash() { flash_cancel_ = true; }   // stops between two PROGRAM commands (ECU stays in the bootloader)
+    XcpFlashProgress flash_progress() const;
 
     State                     state() const;
     std::string               status() const;        // last state message
@@ -111,7 +136,8 @@ private:
     struct Measure { std::vector<XcpVar> vars; int poll_ms; };
     struct Write { XcpVar var; double value; };
     struct Read { XcpVar var; };
-    using Request = std::variant<Connect, Disconnect, Measure, Write, Read>;
+    struct Flash { std::vector<uint8_t> image; XcpFlashOptions options; };
+    using Request = std::variant<Connect, Disconnect, Measure, Write, Read, Flash>;
 
     struct OdtEntry { std::size_t var; std::size_t offset; };
     struct Odt { std::vector<OdtEntry> entries; std::size_t used = 0; };
@@ -129,6 +155,8 @@ private:
     void do_disconnect(bool send);
     void do_write(const XcpVar& var, double value);
     void do_read(const XcpVar& var);
+    void do_flash(const std::vector<uint8_t>& image, const XcpFlashOptions& o);
+    void flash_update(const std::function<void(XcpFlashProgress&)>& f);
     void setup_daq();
     void stop_daq();
     void poll_once();
@@ -136,6 +164,8 @@ private:
 
     // Sends a command, returns the positive response. Throws XcpError / std::runtime_error.
     std::vector<uint8_t> command(std::vector<uint8_t> cro);
+    // Same with an own timeout (EV_CMD_PENDING of the slave restarts it); retry = SYNCH + resend after a timeout.
+    std::vector<uint8_t> command(std::vector<uint8_t> cro, std::chrono::milliseconds timeout, bool retry);
     void                 dispatch(const std::vector<uint8_t>& pkt);   // DAQ / EV / SERV packets
     void                 on_dto(const std::vector<uint8_t>& pkt);
     std::vector<uint8_t> upload(uint64_t address, uint8_t ext, std::size_t n);
@@ -167,6 +197,7 @@ private:
     XcpSlaveInfo            info_;
     std::vector<XcpEventInfo> events_;
     std::vector<std::string>  messages_;
+    XcpFlashProgress          flash_;
 
     // worker thread only
     std::vector<XcpVar>   vars_;
@@ -186,6 +217,7 @@ private:
     std::chrono::steady_clock::time_point rate_t_;
 
     std::atomic<bool>   daq_running_{false};
+    std::atomic<bool>   flash_cancel_{false};
     std::atomic<double> rate_hz_{0.0};
     std::jthread        thread_;   // last: started after all members exist
 };
@@ -193,6 +225,8 @@ private:
 const char* to_string(XcpMaster::State s);
 std::ostream& operator<<(std::ostream& os, const XcpVar& v);
 std::ostream& operator<<(std::ostream& os, const XcpSlaveInfo& i);
+std::ostream& operator<<(std::ostream& os, const XcpFlashOptions& o);
+std::ostream& operator<<(std::ostream& os, const XcpFlashProgress& p);
 std::string xcp_error_name(uint8_t code);
 
 // Physical value of a variable from its bytes (slave byte order), `conv` applied.
@@ -224,6 +258,26 @@ template <>
 struct std::formatter<XcpMaster> {
     constexpr auto parse(std::format_parse_context& ctx) { return ctx.begin(); }
     auto format(const XcpMaster& obj, std::format_context& ctx) const {
+        std::ostringstream ss;
+        ss << obj;
+        return std::format_to(ctx.out(), "{}", ss.str());
+    }
+};
+
+template <>
+struct std::formatter<XcpFlashOptions> {
+    constexpr auto parse(std::format_parse_context& ctx) { return ctx.begin(); }
+    auto format(const XcpFlashOptions& obj, std::format_context& ctx) const {
+        std::ostringstream ss;
+        ss << obj;
+        return std::format_to(ctx.out(), "{}", ss.str());
+    }
+};
+
+template <>
+struct std::formatter<XcpFlashProgress> {
+    constexpr auto parse(std::format_parse_context& ctx) { return ctx.begin(); }
+    auto format(const XcpFlashProgress& obj, std::format_context& ctx) const {
         std::ostringstream ss;
         ss << obj;
         return std::format_to(ctx.out(), "{}", ss.str());

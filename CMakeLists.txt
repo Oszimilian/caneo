@@ -120,6 +120,7 @@ add_executable(caneo
     src/xcp/ElfReader.cpp
     src/xcp/XcpGrpcTransport.cpp
     src/xcp/XcpMaster.cpp
+    src/xcp/Firmware.cpp
     src/eth/ProtoSchema.cpp
     src/eth/ProtoValue.cpp
     src/eth/ProtoText.cpp
@@ -265,7 +266,7 @@ if(CANEO_BUILD_TESTS)
 
     # XCP: ELF reader self-check + a command line master for manual tests against a slave (scripts/xcp_sim.py)
     add_executable(caneo_xcp_test tests/xcp_test.cpp src/xcp/A2lReader.cpp src/xcp/ElfReader.cpp ${CANEO_XCP_CAN_SOURCES}
-                   src/xcp/XcpGrpcTransport.cpp src/xcp/XcpMaster.cpp src/grpc/RemoteInterfaces.cpp
+                   src/xcp/XcpGrpcTransport.cpp src/xcp/XcpMaster.cpp src/xcp/Firmware.cpp src/grpc/RemoteInterfaces.cpp
                    src/xcp/XcpPcanTransport.cpp src/pcan/PcanChannel.cpp src/pcan/PcanNames.cpp
                    src/xcp/XcpVectorTransport.cpp src/vector/VectorChannel.cpp src/vector/VectorNames.cpp
                    src/setup/BitTiming.cpp src/socket/BusStatus.cpp

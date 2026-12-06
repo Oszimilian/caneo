@@ -154,6 +154,17 @@ A CAN bus visualization and send tool written in C++23.
   all 4 identification field types, timestamps unwrapped (lists whose first ODT cannot hold anything next to the timestamp run
   without). Write = SET_MTA + DOWNLOAD (bitfields read-modify-write), then read back. Timeout -> SYNCH + retry.
   `SampleFn(name, t since connect, value)` runs on the worker; `xcp_decode` / `xcp_encode` convert values
+- Firmware update: `XcpMaster::flash(image, XcpFlashOptions)` (request on the worker, `do_flash`): CONNECT -> PROGRAM_START
+  (MAX_CTO_PGM) -> SET_MTA -> PROGRAM_CLEAR (own timeout, `command(cro, timeout, retry)`; EV_CMD_PENDING restarts it) -> SET_MTA ->
+  PROGRAM (max_cto - 2 bytes, no SYNCH resend) ... -> PROGRAM(0) -> PROGRAM_RESET (timeout tolerated) -> disconnected;
+  `flash_progress()` / `cancel_flash()`. Images: `load_firmware()` (`src/xcp/Firmware.*`, bin / Intel HEX / S-record -> one block,
+  gaps 0xFF, CRC32). GUI: modal "Firmware update" (`XcpView::render_flash_popup`), config `xcp.firmware` / `firmware_address`.
+  Every step is logged (`XcpTransport::describe()` / `frame_info()`); a timeout reports the packet + `tx_report()`
+  (`XcpCanTransport`: own socket gets its own frames back, CAN_RAW_RECV_OWN_MSGS + MSG_CONFIRM = sent on the bus if the
+  driver has IFF_ECHO; ENOBUFS retried for 1 s, then an error). FD = the channel's Baudrate block (no XCP block switch).
+  Test: `xcp_sim.py --pgm out.bin [--pgm-max-cto 64 --clear-s 6.2 --no-pending --ignore-program]` +
+  `caneo_xcp_test --iface vcan0 --flash image.bin`. `caneo-can-up.sh` (service): `CAN_BITRATE` / `CAN_DBITRATE` (FD) in
+  `/etc/default/caneo-can`, reconfigures an interface that is up with another bit rate / FD mode
 - `XcpView` (`Gui::Mode::Xcp`): toolbar (target, connect, ELF + A2L load/reload async, poll ms; `vars()` = A2L image if loaded, else ELF), centre = stacked ImPlot plots (linked X,
   toolbar like `GraphWindow`: Live/Paused, window presets + wheel, Auto Y per plot (Y-axis zoom = manual), Fit, Default / double-click, cursor read-out;
   live window, drag & drop `CANEO_XCP_VAR`), right = measured table (value, poll / DAQ event) + clipped variable tree / filter

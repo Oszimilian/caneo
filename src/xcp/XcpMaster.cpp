@@ -4,12 +4,14 @@
 #include "XcpCanTransport.hpp"
 #include "XcpPcanTransport.hpp"
 #include "XcpVectorTransport.hpp"
+#include "socket/BusStatus.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <ctime>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 
 namespace {
@@ -37,6 +39,10 @@ enum : uint8_t {
     CC_ALLOC_DAQ               = 0xD5,
     CC_ALLOC_ODT               = 0xD4,
     CC_ALLOC_ODT_ENTRY         = 0xD3,
+    CC_PROGRAM_START           = 0xD2,
+    CC_PROGRAM_CLEAR           = 0xD1,
+    CC_PROGRAM                 = 0xD0,
+    CC_PROGRAM_RESET           = 0xCF,
 };
 // packet identifiers slave -> master
 enum : uint8_t { PID_RES = 0xFF, PID_ERR = 0xFE, PID_EV = 0xFD, PID_SERV = 0xFC };
@@ -268,6 +274,27 @@ void XcpMaster::set_measurements(std::vector<XcpVar> vars, int poll_ms) { post(M
 void XcpMaster::write(XcpVar var, double value) { post(Write{std::move(var), value}); }
 void XcpMaster::read(XcpVar var) { post(Read{std::move(var)}); }
 
+void XcpMaster::flash(std::vector<uint8_t> image, XcpFlashOptions options)
+{
+    flash_cancel_ = false;
+    {
+        std::lock_guard lock(mutex_);
+        flash_        = {};
+        flash_.active = true;
+        flash_.phase  = "waiting";
+        flash_.total  = image.size();
+    }
+    post(Flash{std::move(image), options});
+}
+
+XcpFlashProgress XcpMaster::flash_progress() const { std::lock_guard lock(mutex_); return flash_; }
+
+void XcpMaster::flash_update(const std::function<void(XcpFlashProgress&)>& f)
+{
+    std::lock_guard lock(mutex_);
+    f(flash_);
+}
+
 XcpMaster::State XcpMaster::state() const { std::lock_guard lock(mutex_); return state_; }
 std::string XcpMaster::status() const { std::lock_guard lock(mutex_); return status_; }
 XcpSlaveInfo XcpMaster::info() const { std::lock_guard lock(mutex_); return info_; }
@@ -402,6 +429,8 @@ void XcpMaster::handle(Request& r)
             } else if constexpr (std::is_same_v<T, Read>) {
                 if (!transport_) throw std::runtime_error("not connected");
                 do_read(req.var);
+            } else if constexpr (std::is_same_v<T, Flash>) {
+                do_flash(req.image, req.options);
             }
         }, r);
     } catch (const std::exception& e) {
@@ -578,11 +607,15 @@ void XcpMaster::do_disconnect(bool send)
 
 std::vector<uint8_t> XcpMaster::command(std::vector<uint8_t> cro)
 {
+    return command(std::move(cro), std::chrono::milliseconds(std::max(1, target_.timeout_ms)), true);
+}
+
+std::vector<uint8_t> XcpMaster::command(std::vector<uint8_t> cro, std::chrono::milliseconds timeout, bool retry)
+{
     const uint8_t cmd = cro.front();
-    const auto timeout = std::chrono::milliseconds(std::max(1, target_.timeout_ms));
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    for (int attempt = 0; attempt < (retry ? 2 : 1); ++attempt) {
         transport_->send(cro);
-        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        auto deadline = std::chrono::steady_clock::now() + timeout;
         for (;;) {
             const auto left = std::chrono::duration_cast<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now());
             if (left.count() <= 0) break;
@@ -595,9 +628,13 @@ std::vector<uint8_t> XcpMaster::command(std::vector<uint8_t> cro)
                 if (code == ERR_CMD_SYNCH) continue;   // answer to an earlier SYNCH
                 throw XcpError(cmd, code);
             }
+            if (pid == PID_EV && pkt->size() > 1 && (*pkt)[1] == 0x05) {   // EV_CMD_PENDING: still working on it
+                deadline = std::chrono::steady_clock::now() + timeout;
+                continue;
+            }
             dispatch(*pkt);
         }
-        if (cmd == CC_CONNECT || cmd == CC_DISCONNECT) break;
+        if (!retry || cmd == CC_CONNECT || cmd == CC_DISCONNECT) break;
         // timeout: SYNCH (expects ERR_CMD_SYNCH), then once more
         try {
             transport_->send(std::vector<uint8_t>{CC_SYNCH});
@@ -694,6 +731,141 @@ void XcpMaster::download(uint64_t address, uint8_t ext, const std::vector<uint8_
         std::vector<uint8_t> cro{CC_DOWNLOAD, static_cast<uint8_t>(k)};
         cro.insert(cro.end(), data.begin() + static_cast<std::ptrdiff_t>(off), data.begin() + static_cast<std::ptrdiff_t>(off + k));
         command(cro);   // MTA is incremented by the slave
+    }
+}
+
+// ── firmware update ──────────────────────────────────────────────────────────
+
+std::ostream& operator<<(std::ostream& os, const XcpFlashOptions& o)
+{
+    return os << std::format("XcpFlashOptions(address 0x{:X}, ext {}, clear {}, clear timeout {} ms, program timeout {} ms{})",
+                             o.address, o.ext, o.clear_size ? std::to_string(o.clear_size) : "image size",
+                             o.clear_timeout_ms, o.program_timeout_ms, o.reset ? ", reset" : "");
+}
+
+std::ostream& operator<<(std::ostream& os, const XcpFlashProgress& p)
+{
+    os << std::format("XcpFlashProgress({}, {}/{} bytes, {:.1f} s", p.phase, p.sent, p.total, p.seconds);
+    if (p.done) os << (p.ok ? ", ok" : ", failed: " + p.error);
+    return os << ")";
+}
+
+void XcpMaster::do_flash(const std::vector<uint8_t>& image, const XcpFlashOptions& o)
+{
+    using namespace std::chrono;
+    const auto start = steady_clock::now();
+    const auto phase = [&](std::string p) {
+        message("firmware: " + p);
+        flash_update([&](XcpFlashProgress& f) { f.phase = std::move(p); f.seconds = duration<double>(steady_clock::now() - start).count(); });
+    };
+    const auto fail = [&](const std::string& why) {
+        message("firmware update failed: " + why);
+        flash_update([&](XcpFlashProgress& f) {
+            f.active = false; f.done = true; f.ok = false; f.error = why;
+            f.seconds = duration<double>(steady_clock::now() - start).count();
+        });
+    };
+    const auto hex = [](const std::vector<uint8_t>& p) {
+        std::string h;
+        for (std::size_t i = 0; i < p.size() && i < 16; ++i) h += std::format("{}{:02X}", i ? " " : "", p[i]);
+        return p.size() > 16 ? h + " ..." : h;
+    };
+    // One command of the sequence without resend (the slave's MTA moves on). A timeout is reported with the
+    // packet, how it went on the bus and whether the controller transmitted it.
+    const auto cmd = [&](const char* name, const std::vector<uint8_t>& cro, milliseconds timeout,
+                         std::optional<std::size_t> offset = std::nullopt) {
+        try {
+            return command(cro, timeout, false);
+        } catch (const XcpTimeout&) {
+            std::string why = std::format("{}{}: no response within {} ms - sent {} [{}]", name,
+                                          offset ? std::format(" at offset 0x{:X}", *offset) : "", timeout.count(),
+                                          transport_->frame_info(cro.size()), hex(cro));
+            if (const auto tx = transport_->tx_report(); !tx.empty()) why += "; " + tx;
+            if (const auto st = bus::get(target_.interface); st && st->any()) why += std::format("; bus: {}", *st);
+            throw std::runtime_error(why);
+        }
+    };
+    const auto mta = [&](uint64_t address) {
+        std::vector<uint8_t> cro{CC_SET_MTA, 0, 0, o.ext};
+        put32(cro, static_cast<uint32_t>(address));
+        cmd("SET_MTA", cro, milliseconds(std::max(1, target_.timeout_ms)));
+    };
+
+    bool started = false;   // PROGRAM_START accepted: the ECU is in programming mode
+    try {
+        if (image.empty()) throw std::runtime_error("the image is empty");
+        phase("connecting");
+        do_connect();   // CONNECT (a connection that was open is closed first)
+        message(std::format("firmware: {}; {}", transport_->describe(), o));
+        if (!(info_.resource & 0x10))
+            message("warning: the slave does not report the PGM resource - trying anyway");
+
+        phase("PROGRAM_START");
+        const auto ps = cmd("PROGRAM_START", {CC_PROGRAM_START}, milliseconds(std::max(o.program_timeout_ms, target_.timeout_ms)));
+        started = true;
+        std::size_t max_cto = static_cast<std::size_t>(info_.max_cto);
+        if (ps.size() >= 4 && ps[3] >= 8) max_cto = ps[3];   // MAX_CTO_PGM
+        message(std::format("firmware: PROGRAM_START response [{}]: COMM_MODE_PGM 0x{:02X}, MAX_CTO_PGM {}, MAX_BS_PGM {}, "
+                            "MIN_ST_PGM {}, QUEUE_SIZE_PGM {}", hex(ps), ps.size() > 2 ? ps[2] : 0, ps.size() > 3 ? ps[3] : 0,
+                            ps.size() > 4 ? ps[4] : 0, ps.size() > 5 ? ps[5] : 0, ps.size() > 6 ? ps[6] : 0));
+        if (max_cto > transport_->max_packet())
+            message(std::format("firmware: the slave takes {}-byte PROGRAM commands, but {} carries only {} bytes per frame{}",
+                                max_cto, target_.interface, transport_->max_packet(),
+                                transport_->fd() ? "" : " (classic CAN - enable CAN FD in the channel's Baudrate block for 62 bytes)"));
+        max_cto = std::min(max_cto, transport_->max_packet());
+        if (ps.size() >= 3 && (ps[2] & 0x01)) message("note: the slave offers master block mode - programming in standard mode");
+        const std::size_t chunk = max_cto - 2;   // PROGRAM: cmd, n, data (address granularity BYTE)
+
+        const uint32_t clear = o.clear_size ? o.clear_size : static_cast<uint32_t>(image.size());
+        phase(std::format("erasing {} bytes at 0x{:X} (timeout {} ms)", clear, o.address, o.clear_timeout_ms));
+        mta(o.address);
+        std::vector<uint8_t> cro{CC_PROGRAM_CLEAR, 0x00 /* absolute access mode */, 0, 0};
+        put32(cro, clear);
+        const auto t_clear = steady_clock::now();
+        cmd("PROGRAM_CLEAR", cro, milliseconds(std::max(1, o.clear_timeout_ms)));
+        message(std::format("firmware: erased in {:.1f} s", duration<double>(steady_clock::now() - t_clear).count()));
+
+        phase(std::format("programming: {} data bytes per PROGRAM = {}", chunk, transport_->frame_info(chunk + 2)));
+        mta(o.address);
+        const auto program_timeout = milliseconds(std::max(1, o.program_timeout_ms));
+        auto last_update = steady_clock::now();
+        for (std::size_t off = 0; off < image.size(); off += chunk) {
+            if (flash_cancel_) throw std::runtime_error("cancelled - the ECU stays in programming mode");
+            const std::size_t n = std::min(chunk, image.size() - off);
+            std::vector<uint8_t> p{CC_PROGRAM, static_cast<uint8_t>(n)};
+            p.insert(p.end(), image.begin() + static_cast<std::ptrdiff_t>(off), image.begin() + static_cast<std::ptrdiff_t>(off + n));
+            cmd("PROGRAM", p, program_timeout, off);
+            if (off == 0) message(std::format("firmware: first PROGRAM confirmed ({})", transport_->frame_info(p.size())));
+            if (steady_clock::now() - last_update > milliseconds(50) || off + n == image.size()) {
+                last_update = steady_clock::now();
+                flash_update([&](XcpFlashProgress& f) { f.sent = off + n; f.seconds = duration<double>(last_update - start).count(); });
+            }
+        }
+        phase(std::format("PROGRAM(0) - end of the sequence ({})", transport_->frame_info(2)));
+        cmd("PROGRAM(0)", {CC_PROGRAM, 0x00}, program_timeout);
+
+        if (o.reset) {
+            phase("PROGRAM_RESET");
+            try {
+                command({CC_PROGRAM_RESET}, milliseconds(std::max(1, target_.timeout_ms)), false);
+            } catch (const XcpTimeout&) {   // the ECU may reset before it answers
+                message("firmware: no response to PROGRAM_RESET (normal when the ECU resets at once)");
+            }
+        }
+        // the session has ended (reset): no DISCONNECT
+        do_disconnect(false);
+        set_state(State::Disconnected, o.reset ? "firmware programmed - the ECU restarts" : "firmware programmed");
+        const double secs = duration<double>(steady_clock::now() - start).count();
+        message(std::format("firmware update done: {} bytes in {:.1f} s ({:.1f} kB/s)", image.size(), secs,
+                            image.size() / 1000.0 / std::max(secs, 1e-3)));
+        flash_update([&](XcpFlashProgress& f) {
+            f.active = false; f.done = true; f.ok = true; f.sent = image.size(); f.seconds = secs;
+            f.phase = o.reset ? "done - ECU restarts" : "done";
+        });
+    } catch (const std::exception& e) {
+        fail(e.what());
+        do_disconnect(!started && transport_ != nullptr);   // in programming mode: leave the session as it is
+        set_state(State::Error, std::string("firmware update failed: ") + e.what());
     }
 }
 

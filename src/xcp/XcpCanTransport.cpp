@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <fstream>
 #include <linux/can.h>
 #include <linux/can/raw.h>
 #include <net/if.h>
@@ -70,13 +71,23 @@ XcpCanTransport::XcpCanTransport(std::string interface, uint32_t tx_id, uint32_t
         }
     }
 
-    const canid_t rx = to_can_id(rx_id_);
-    struct can_filter filter {
-        .can_id   = rx,
-        .can_mask = (rx & CAN_EFF_FLAG ? CAN_EFF_MASK : CAN_SFF_MASK) | CAN_EFF_FLAG | CAN_RTR_FLAG,
-    };
-    if (::setsockopt(sock_, SOL_CAN_RAW, CAN_RAW_FILTER, &filter, sizeof(filter)) < 0)
+    // IFF_ECHO (bit 18, does not fit into ifr_flags): own frames come back from the driver after they were sent on
+    // the bus, otherwise the CAN core loops them back right away
+    {
+        std::ifstream f("/sys/class/net/" + interface_ + "/flags");
+        unsigned long flags = 0;
+        if (f >> std::hex >> flags) echo_ = flags & (1ul << 18);
+    }
+
+    // the slave's ID + our own frames (TX confirmation, see receive())
+    const canid_t rx = to_can_id(rx_id_), tx = to_can_id(tx_id_);
+    const auto mask = [](canid_t id) { return (id & CAN_EFF_FLAG ? CAN_EFF_MASK : CAN_SFF_MASK) | CAN_EFF_FLAG | CAN_RTR_FLAG; };
+    const struct can_filter filters[2] = {{.can_id = rx, .can_mask = mask(rx)}, {.can_id = tx, .can_mask = mask(tx)}};
+    if (::setsockopt(sock_, SOL_CAN_RAW, CAN_RAW_FILTER, filters, sizeof(filters)) < 0)
         throw fail("XCP: cannot set the CAN filter");
+    int own = 1;
+    if (::setsockopt(sock_, SOL_CAN_RAW, CAN_RAW_RECV_OWN_MSGS, &own, sizeof(own)) < 0)
+        throw fail("XCP: cannot enable CAN_RAW_RECV_OWN_MSGS");
 
     struct sockaddr_can addr {};
     addr.can_family  = AF_CAN;
@@ -98,6 +109,8 @@ void XcpCanTransport::send(std::span<const uint8_t> packet)
     const canid_t id = to_can_id(tx_id_);
     ssize_t n = 0;
     std::size_t want = 0;
+    const auto t_start = std::chrono::steady_clock::now();
+retry:
     if (fd_) {
         struct canfd_frame f {};
         f.can_id = id;
@@ -116,13 +129,38 @@ void XcpCanTransport::send(std::span<const uint8_t> packet)
         n    = ::write(sock_, &f, CAN_MTU);
     }
     if (n < 0) {
-        if (errno == ENOBUFS) {   // TX queue full: give the bus a moment, then once more
-            ::usleep(2000);
-            return send(packet);
+        if (errno == ENOBUFS || errno == EAGAIN) {   // TX queue full: give the bus a moment, then once more
+            if (std::chrono::steady_clock::now() - t_start < std::chrono::seconds(1)) {
+                ::usleep(2000);
+                goto retry;
+            }
+            throw std::runtime_error(std::format(
+                "XCP: the TX queue of {} stays full for 1 s - the controller cannot send ({} of {} frames confirmed; "
+                "no ACK on the bus, wrong bit rate / FD data rate, error passive or bus off?)",
+                interface_, confirmed_, sent_));
         }
         throw sys_error("XCP: send on " + interface_ + " failed");
     }
     if (static_cast<std::size_t>(n) != want) throw std::runtime_error("XCP: short write on " + interface_);
+    ++sent_;
+    last_sent_ = std::chrono::steady_clock::now();
+}
+
+std::string XcpCanTransport::tx_report() const
+{
+    if (sent_ == 0) return "nothing sent yet";
+    if (confirmed_ >= sent_) {
+        if (!echo_)
+            return std::format("the frame was handed to {} (its driver has no IFF_ECHO, so caneo cannot see whether it "
+                               "went out on the bus - check with candump)", interface_);
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(last_confirmed_ - last_sent_).count();
+        return std::format("the frame WAS sent on the bus and ACKed by a node (confirmed by the controller after {} ms) - "
+                           "the slave received it but did not answer", std::max<int64_t>(ms, 0));
+    }
+    return std::format("the last {} frame(s) were NOT sent ({} of {} confirmed): they wait in the TX queue of {} - no "
+                       "node ACKs them (slave's CAN controller not on the bus?) or {} is error passive / bus off "
+                       "(ip -details -statistics link show {})",
+                       sent_ - confirmed_, confirmed_, sent_, interface_, interface_, interface_);
 }
 
 std::optional<std::vector<uint8_t>> XcpCanTransport::receive(std::chrono::microseconds timeout)
@@ -141,13 +179,23 @@ std::optional<std::vector<uint8_t>> XcpCanTransport::receive(std::chrono::micros
             throw std::runtime_error("XCP: socket error on " + interface_ + " (interface down?)");
 
         struct canfd_frame f {};
-        const ssize_t n = ::read(sock_, &f, sizeof(f));
+        struct iovec  iov { .iov_base = &f, .iov_len = sizeof(f) };
+        struct msghdr msg {};
+        msg.msg_iov    = &iov;
+        msg.msg_iovlen = 1;
+        const ssize_t n = ::recvmsg(sock_, &msg, 0);
         if (n < 0) {
             if (errno == EAGAIN || errno == EINTR) continue;
             throw sys_error("XCP: receive on " + interface_ + " failed");
         }
         if (static_cast<std::size_t>(n) != CAN_MTU && static_cast<std::size_t>(n) != CANFD_MTU) continue;
         if (f.can_id & (CAN_ERR_FLAG | CAN_RTR_FLAG)) continue;
+        if (msg.msg_flags & MSG_CONFIRM) {   // our own frame went out
+            ++confirmed_;
+            last_confirmed_ = std::chrono::steady_clock::now();
+            continue;
+        }
+        if (f.can_id != to_can_id(rx_id_)) continue;   // the master ID sent by another socket
         const std::size_t len = std::min<std::size_t>(f.len, static_cast<std::size_t>(n) == CANFD_MTU ? 64 : 8);
         if (len == 0) continue;
         return std::vector<uint8_t>(f.data, f.data + len);

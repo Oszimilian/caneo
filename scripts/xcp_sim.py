@@ -2,13 +2,16 @@
 """Minimal XCP-on-CAN(-FD) slave for testing caneo's XCP master (no dependencies).
 
     scripts/xcp_sim.py --iface vcan0 [--fd] [--rx 0x7F0] [--tx 0x7F1] [--elf tests/data/xcp_target.elf]
-                       [--sine <addr>] [--counter <addr>] [--id-field 0..3]
+                       [--sine <addr>] [--counter <addr>] [--id-field 0..3] [--pgm out.bin]
 
 Memory is a sparse byte map, preloaded from the ELF's .data section if --elf is given. --sine writes a float32
 sine (1 Hz) and --counter increments a uint32 every 1 ms. Supports polling (SHORT_UPLOAD / UPLOAD), DOWNLOAD and
 dynamic DAQ with two events ("10ms", "100ms") and 4-byte timestamps in us.
+--pgm acts as a bootloader too: PROGRAM_START / PROGRAM_CLEAR (EV_CMD_PENDING while "erasing") / PROGRAM /
+PROGRAM_RESET; the programmed bytes (from the PROGRAM_CLEAR address) are written to the file at PROGRAM_RESET.
 """
 import argparse
+import binascii
 import math
 import socket
 import struct
@@ -85,6 +88,9 @@ class Slave:
                 for i, b in enumerate(data):
                     self.mem[addr + i] = b
         self.ident = b"caneo_xcp_sim"
+        self.pgm = False          # in programming mode (PROGRAM_START)
+        self.flash = None         # bytearray of the cleared range
+        self.flash_base = 0
 
     # memory
     def read(self, addr, n):
@@ -121,7 +127,7 @@ class Slave:
         c = p[0]
         if c == 0xFF:   # CONNECT
             self.connected = True
-            self.res(0x05, 0x00, self.max_cto, *struct.pack("<H", self.max_dto), 1, 1)
+            self.res(0x15 if self.a.pgm else 0x05, 0x00, self.max_cto, *struct.pack("<H", self.max_dto), 1, 1)
             return
         if not self.connected:
             return
@@ -157,6 +163,40 @@ class Slave:
             self.write(self.mta, p[2:2 + n])
             self.mta += n
             self.res()
+        elif c == 0xD2 and self.a.pgm:   # PROGRAM_START: comm mode, MAX_CTO_PGM, MAX_BS, MIN_ST, QUEUE
+            self.pgm = True
+            self.res(0, 0, self.a.pgm_max_cto or self.max_cto, 0, 0, 0)
+        elif c == 0xD1 and self.pgm:   # PROGRAM_CLEAR: mode, -, -, size
+            size = struct.unpack_from("<I", p, 4)[0]
+            self.flash, self.flash_base = bytearray(b"\xff" * size), self.mta
+            print(f"PROGRAM_CLEAR 0x{size:X} bytes at 0x{self.mta:X}")
+            steps = max(1, int(self.a.clear_s / 0.08))
+            for _ in range(steps):   # "erasing": longer than a normal timeout
+                time.sleep(self.a.clear_s / steps)
+                if not self.a.no_pending:
+                    self.send(bytes([0xFD, 0x05]))   # EV_CMD_PENDING
+            self.res()
+        elif c == 0xD0 and self.pgm:   # PROGRAM: n, data
+            n = p[1]
+            if self.a.ignore_program:
+                return
+            if n == 0:
+                print("PROGRAM(0): end of the sequence")
+                self.res()
+                return
+            off = self.mta - self.flash_base
+            if self.flash is None or off < 0 or off + n > len(self.flash):
+                self.err(0x22)   # ERR_OUT_OF_RANGE: not cleared
+                return
+            self.flash[off:off + n] = p[2:2 + n]
+            self.mta += n
+            self.res()
+        elif c == 0xCF and self.pgm:   # PROGRAM_RESET
+            self.res()
+            self.pgm = self.connected = False
+            if self.flash is not None:
+                open(self.a.pgm, "wb").write(self.flash)
+                print(f"PROGRAM_RESET: {len(self.flash)} bytes, CRC32 {binascii.crc32(self.flash):08X} -> {self.a.pgm}")
         elif c == 0xDA:   # GET_DAQ_PROCESSOR_INFO: dynamic, timestamps
             self.res(0x11, *struct.pack("<H", 16), *struct.pack("<H", 2), 0, self.a.id_field << 6)
         elif c == 0xD9:   # resolution: entry 1 / max 255, timestamp 4 bytes, unit 1 us, ticks 1
@@ -280,6 +320,11 @@ def main():
     ap.add_argument("--sine", type=num)
     ap.add_argument("--counter", type=num)
     ap.add_argument("--id-field", type=int, default=0, choices=range(4))
+    ap.add_argument("--pgm", help="bootloader commands; the programmed image goes to this file")
+    ap.add_argument("--pgm-max-cto", type=int, default=0, help="MAX_CTO_PGM of PROGRAM_START (default MAX_CTO)")
+    ap.add_argument("--clear-s", type=float, default=0.24, help="time PROGRAM_CLEAR takes")
+    ap.add_argument("--no-pending", action="store_true", help="no EV_CMD_PENDING while erasing")
+    ap.add_argument("--ignore-program", action="store_true", help="never answer PROGRAM (tests the timeout report)")
     Slave(ap.parse_args()).run()
 
 

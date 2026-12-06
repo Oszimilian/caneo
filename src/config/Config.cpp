@@ -403,6 +403,8 @@ static Config parse_config(const YAML::Node& root) {
         c.elf     = get_or<std::string>(x, "elf", "");
         c.a2l     = get_or<std::string>(x, "a2l", "");
         c.poll_ms = get_or<int>(x, "poll_ms", c.poll_ms);
+        c.firmware         = get_or<std::string>(x, "firmware", "");
+        c.firmware_address = get_or<uint64_t>(x, "firmware_address", 0);
         if (const auto& m = x["measure"]; m && m.IsSequence())
             for (const auto& e : m) {
                 XcpMeasureConfig mc;
@@ -727,6 +729,9 @@ std::string config_to_yaml(const Config& config) {
         for (const auto& p : x.plots)
             out << YAML::Flow << p;
         out << YAML::EndSeq;
+        if (!x.firmware.empty()) out << YAML::Key << "firmware" << YAML::Value << x.firmware;
+        if (x.firmware_address)
+            out << YAML::Key << "firmware_address" << YAML::Value << YAML::Hex << x.firmware_address << YAML::Dec;
         out << YAML::EndMap;
     }
 

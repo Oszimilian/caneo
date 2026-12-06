@@ -23,11 +23,16 @@ public:
 
     void send(std::span<const uint8_t> packet) override;
     std::optional<std::vector<uint8_t>> receive(std::chrono::microseconds timeout) override;
+    std::string tx_report() const override;
 
     friend std::ostream& operator<<(std::ostream& os, const XcpCanTransport& t);
 
 private:
-    int sock_ = -1;
+    int  sock_ = -1;
+    bool echo_ = false;   // the driver confirms frames after the transmission (IFF_ECHO), not when queued
+    // own frames come back (CAN_RAW_RECV_OWN_MSGS, MSG_CONFIRM) once the controller sent them = ACKed on the bus
+    uint64_t sent_ = 0, confirmed_ = 0;
+    std::chrono::steady_clock::time_point last_sent_{}, last_confirmed_{};
 };
 
 template <>
