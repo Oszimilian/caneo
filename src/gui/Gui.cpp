@@ -1,4 +1,5 @@
 #include "Gui.hpp"
+#include "SvgViewer.hpp"
 #include "compat/platform.hpp"
 #include "compat/OpenUrl.hpp"
 #include "HelpWidgets.hpp"
@@ -189,6 +190,11 @@ void Gui::render_menu_bar()
             state_.save();
         if (ImGui::MenuItem("Save config as..."))
             settings_window_->open_save_as_dialog();
+        ImGui::Separator();
+        if (ImGui::MenuItem("Open SVG..."))
+            svg_viewer().open_dialog();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Show an exported graph (SVG) in the SVG viewer");
         ImGui::Separator();
         if (ImGui::MenuItem("Settings...")) {
             domain_ = Domain::Can;
@@ -960,6 +966,7 @@ void Gui::run()
         // Load/save dialogs of the File menu live in the settings window but
         // must be drawn even while it is closed.
         settings_window_->render_dialogs();
+        svg_viewer().render();   // floating, in every mode
 
         ImGui::Render();
         int w, h;

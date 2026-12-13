@@ -508,7 +508,6 @@ void PipelineWindow::render_node(PipelineNodeSpec& n)
     ImNodes::BeginNodeTitleBar();
     ImGui::TextUnformatted(n.type == "log" ? (n.format == "blf" ? "Log (BLF)" : "Log (MCAP)") : ti.label);
     ImNodes::EndNodeTitleBar();
-    ins_.node_button(n.id);
 
     if (is_hw) {
         const auto cur = std::ranges::find(devices_, n.device, &CanDevice::id);
@@ -849,7 +848,7 @@ void PipelineWindow::render_contents()
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     zoom_.toolbar(ImVec2(avail.x * 0.5f, avail.y * 0.5f));
     ImGui::SameLine();
-    ImGui::TextDisabled("wheel = zoom, right-drag = pan, Space = fit");
+    ImGui::TextDisabled("wheel = zoom, right-drag = pan, Space = fit, Ctrl+Z = undo");
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const ImVec2 canvas = ImGui::GetContentRegionAvail();
     zoom_.begin();
@@ -864,7 +863,7 @@ void PipelineWindow::render_contents()
     for (std::size_t i = 0; i < p.links.size(); ++i) {
         const auto& l = p.links[i];
         const bool hl = ins_.highlighted(i);   // a block is dragged over this link
-        if (hl) ImNodes::PushColorStyle(ImNodesCol_Link, IM_COL32(40, 150, 220, 255));
+        if (hl) ImNodes::PushColorStyle(ImNodesCol_Link, ImNodesInsert::COLOR);
         ImNodes::Link(static_cast<int>(i), attr_id(l.from_node, true, l.from_port), attr_id(l.to_node, false, l.to_port));
         if (hl) ImNodes::PopColorStyle();
     }
@@ -943,20 +942,34 @@ void PipelineWindow::render_contents()
                std::ranges::none_of(p.links, [&](const auto& o) { return o.to_node == l.to_node && o.to_port == l.to_port; });
     };
 
-    const auto can_insert = [&](int id, std::size_t) {
-        const auto* n = find(id);
-        return n && pipeline_in_ports(*n) > 0 && pipeline_out_ports(*n) > 0 && !pipeline_is_device(*n) &&
-               !ImNodesInsert::has_links(p.links, id);
+    // insert: only where the chain keeps its order (adapter -> Baudrate -> Decode -> Live / Log; a Switch fits
+    // anywhere in front of Decode) and the new A -> block link is allowed
+    const auto stage = [](const PipelineNodeSpec& n) {
+        if (pipeline_is_device(n)) return 0;
+        if (n.type == "baudrate") return 1;
+        if (n.type == "decode") return 2;
+        if (n.type == "switch") return -1;   // takes the stage of its neighbours
+        return 3;                            // live, log, xcp
     };
-    const auto name_of = [&](int id) {
+    const auto can_insert = [&](int id, std::size_t li) {
         const auto* n = find(id);
-        return n ? std::string(block_type_info(n->type).label) : std::string("?");
+        if (!n || pipeline_in_ports(*n) == 0 || pipeline_out_ports(*n) == 0 || pipeline_is_device(*n) ||
+            ImNodesInsert::has_links(p.links, id) || li >= p.links.size())
+            return false;
+        const auto& l    = p.links[li];
+        const auto* from = find(l.from_node);
+        const auto* to   = find(l.to_node);
+        if (!from || !to) return false;
+        const int s = stage(*n);
+        if (s >= 0 && ((stage(*from) >= 0 && stage(*from) > s) || (stage(*to) >= 0 && stage(*to) < s))) return false;
+        if (n->type == "switch" && stage(*to) == 3) return false;   // a Switch belongs in front of Decode
+        if (n->type == "decode" && to->type == "decode") return false;
+        return link_problem(PipelineLinkSpec{l.from_node, l.from_port, id, 0}).empty();
     };
-    {   // drop a block onto a link -> offer to insert it there
+    {   // drop a block onto a link / dock a pin to a matching pin (ImNodesInsert, the same in every editor)
         std::vector<ImNodesInsert::Link> il;
         for (const auto& l : p.links)
             il.push_back({l.from_node, attr_id(l.from_node, true, l.from_port), l.to_node, attr_id(l.to_node, false, l.to_port)});
-        // drag a block's free pin near a matching pin of another block -> offer to connect them
         const ImNodesInsert::Snap snap{snap_ok};
         ins_.update(il, can_insert, &snap);
     }
@@ -964,7 +977,7 @@ void PipelineWindow::render_contents()
         const PipelineLinkSpec l{attr_node(made->first), attr_port(made->first), attr_node(made->second), attr_port(made->second)};
         if (snap_ok(made->first, made->second)) add_link(l);
     }
-    if (const auto done = ins_.popup(name_of)) {
+    if (const auto done = ins_.take_insert()) {   // released on a link
         const auto src = p.links[done->second];   // A -> B before the insert
         ImNodesInsert::insert_into(p.links, done->second, done->first);
         const auto* n = find(done->first);
@@ -1046,6 +1059,9 @@ void PipelineWindow::render_contents()
             ImNodes::ClearNodeSelection();
         }
     }
+
+    // Ctrl+Z / Ctrl+Y: one step per finished change
+    if (undo_.update(p, ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))) positions_dirty_ = true;
 
     render_add_popup();
 

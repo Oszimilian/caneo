@@ -136,6 +136,8 @@ if(CANEO_GUI)
         src/gui/AppState.cpp
         src/gui/GraphPreset.cpp
         src/gui/GraphWindow.cpp
+        src/gui/SvgPlot.cpp
+        src/gui/SvgViewer.cpp
         src/gui/ModelWindow.cpp
         src/gui/TraceWindow.cpp
         src/gui/TraceContainerWindow.cpp

@@ -4,6 +4,7 @@
 #include "FileBrowser.hpp"
 #include "ImNodesClipboard.hpp"
 #include "ImNodesInsert.hpp"
+#include "ImNodesUndo.hpp"
 #include "ImNodesPan.hpp"
 #include "Window.hpp"
 #include "flow/FlowEngine.hpp"
@@ -70,6 +71,9 @@ public:
     void set_home(std::function<void()> fn) { home_fn_ = std::move(fn); }
     // Label of a block type ("CAN In", "Lua", ...).
     static const char* block_label(const std::string& type);
+    // Miniature of a flow diagram inside [a, b] (Flows tiles); running = links drawn blue.
+    static void draw_preview(ImDrawList* dl, const FlowSpec& spec, ImVec2 a, ImVec2 b, bool running);
+    const FlowSpec& edit_spec() const { return edit_; }
     int  current_flow() const { return has_edit_ ? edit_idx_ : -1; }   // index of the shown flow, -1 = none / unsaved
     // A flow was deleted elsewhere: forget it / shift the index.
     void flow_removed(std::size_t idx) {
@@ -87,6 +91,9 @@ public:
     }
 
 private:
+    // Block sizes (unzoomed) per (flow name, node id) of the last editor frames, for draw_preview().
+    static std::map<std::pair<std::string, int>, ImVec2>& node_sizes();
+
     void select(std::size_t idx);
     void new_flow();
     void apply();
@@ -117,6 +124,7 @@ private:
     std::string     theme_;
     ImNodesZoom     zoom_;
     ImNodesInsert   ins_;   // drop a block onto a link
+    ImNodesUndo<FlowSpec> undo_;   // Ctrl+Z / Ctrl+Y
     ImNodesClipboard<FlowNodeSpec, FlowLinkSpec> clip_;   // Ctrl+C / Ctrl+V
 
     FlowSpec    edit_;

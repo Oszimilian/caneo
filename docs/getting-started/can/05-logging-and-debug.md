@@ -59,7 +59,8 @@ Switch to **CAN > Debug**. It is an offline viewer for MCAP and BLF files.
 | Hover | Cursor line in all plots and the values of all signals |
 | **Cursors X / Cursors Y** | Two measuring cursors with the difference |
 | **Auto-Y**, **Stairs** | Scale Y to the visible range, draw steps instead of lines |
-| **Default**, **Undo** | Reset the view, undo the last zoom |
+| **Default**, **Undo** | Reset the view, undo the last zoom (also **Ctrl+Z** / Backspace) |
+| **SVG** | Saves the plots of the tab as shown (stacked, same time range) as an SVG picture |
 | **Spectrum** | FFT of the visible range |
 | **Export CSV** | Writes the visible signals as a table |
 | Legend right-click | Remove a signal |

@@ -156,6 +156,7 @@ void FlowsWindow::render()
             if (btn_hov) ImGui::SetTooltip(f.spec.enabled ? "Stop the flow" : "Run the flow");
             ImGui::SetCursorPos(back);
         }
+        const FlowSpec* spec = is_pending ? &editor_.edit_spec() : &flows[i].spec;
         if (is_pending) {
             ImGui::TextUnformatted(editor_.flow_name().c_str());
             ImGui::TextColored(ImVec4(0.85f, 0.5f, 0.05f, 1.0f), "not applied");
@@ -166,29 +167,26 @@ void FlowsWindow::render()
             if (!err.empty() || !f.loaded) ImGui::TextColored(COL_ERROR, "error");
             else if (f.running)            ImGui::TextColored(COL_ACTIVE, "running");
             else                           ImGui::TextDisabled("stopped");
-            ImGui::Separator();
-            // the blocks, as many as fit
-            const auto& nodes = f.spec.nodes;
-            if (nodes.empty()) {
-                ImGui::TextDisabled("no blocks");
-            } else {
-                const float line = ImGui::GetTextLineHeightWithSpacing();
-                const int   fit  = std::max(1, static_cast<int>(ImGui::GetContentRegionAvail().y / line));
-                const int   cnt  = static_cast<int>(nodes.size());
-                const int   show = cnt > fit ? fit - 1 : cnt;
-                for (int k = 0; k < show; ++k) {
-                    const auto& nd    = nodes[static_cast<std::size_t>(k)];
-                    const char* label = FlowEditorWindow::block_label(nd.type);
-                    ImGui::TextDisabled("%s", label);
-                    ImGui::SameLine();
-                    if (nd.type == "can_in" || nd.type == "can_out" || nd.type == "udp_in" || nd.type == "udp_out")
-                        ImGui::TextUnformatted(nd.msg.empty() ? "?" : nd.msg.c_str());
-                    else if (nd.name != label)
-                        ImGui::TextUnformatted(nd.name.c_str());
-                    else
-                        ImGui::NewLine();
+            ImGui::SameLine();
+            ImGui::TextDisabled("  %zu blocks", f.spec.nodes.size());
+        }
+        // the diagram in miniature, in a slightly darker inset
+        {
+            const ImVec2 a = ImGui::GetCursorScreenPos();
+            const ImVec2 wpos = ImGui::GetWindowPos(), wsz = ImGui::GetWindowSize();
+            const ImVec2 wmax(wpos.x + wsz.x, wpos.y + wsz.y);
+            const ImVec2 b(wmax.x - ImGui::GetStyle().WindowPadding.x, wmax.y - ImGui::GetStyle().WindowPadding.y);
+            if (b.y - a.y > em * 1.5f) {
+                ImDrawList* tdl = ImGui::GetWindowDrawList();
+                tdl->AddRectFilled(a, b, ImGui::GetColorU32(ImGuiCol_WindowBg, 0.6f), 4.0f);
+                tdl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 18), 4.0f);
+                if (spec->nodes.empty()) {
+                    const ImVec2 ts = ImGui::CalcTextSize("no blocks");
+                    tdl->AddText(ImVec2((a.x + b.x - ts.x) * 0.5f, (a.y + b.y - ts.y) * 0.5f),
+                                 ImGui::GetColorU32(ImGuiCol_TextDisabled), "no blocks");
+                } else {
+                    FlowEditorWindow::draw_preview(tdl, *spec, a, b, !is_pending && flows[i].running);
                 }
-                if (show < cnt) ImGui::TextDisabled("+%d more", cnt - show);
             }
         }
 

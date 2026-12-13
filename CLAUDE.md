@@ -73,11 +73,17 @@ A CAN bus visualization and send tool written in C++23.
   live/log links behind the decode, X -> live/log is refused (`link_error_`) while X feeds a decode
 - Drop-on-link insert in every imnodes editor (Pipeline, Flow, ETH pipeline): `src/gui/ImNodesInsert.hpp` (`ins_`): nodes via
   `ins_.begin_node()`, attributes via `ins_.begin_in/end_in/begin_out/end_out` (pin = node border at the attribute row), `ins_.update(links, can_insert)` after EndNodeEditor
-  (bezier hit test, highlighted link while dragging), `node_button()` after the title bar ("insert?"), `popup()` -> `insert_into()`
-  (A->B becomes A->n(0), n(0)->B); only unconnected blocks with in + out ports; `update(links, can_insert, &Snap)` (all three editors):
-  dragged node's pin within 1.5 em of an opposite pin of another node -> blue preview line, release -> `take_snap()`
-  returns (out, in) to link (no confirmation)
-  (`Snap::can_link`: flow inputs must be free; pipelines: link rules pass, link is new, one-source inputs free; the confirmed link goes through the same `add_link` as a drawn one). Headless test `caneo_imnodes_test` (simulated mouse: snap + link highlight + clipboard)
+  (bezier hit test). Both gestures behave the same in every editor: blue preview while dragging (`ImNodesInsert::COLOR`, hint
+  tooltip "release to ..."), done on release, no confirmation. Insert: `take_insert()` -> `insert_into()` (A->B becomes A->n(0),
+  n(0)->B), block stays where dropped; only unconnected blocks with in + out ports (`can_insert`: ETH = link rules both ways,
+  Pipeline = chain order device -> Baudrate -> Decode -> Live/Log, Switch in front of Decode, `link_problem` of A->n).
+  Snap (`update(links, can_insert, &Snap)`): dragged node's pin within 3 em (`snap_distance()`) of an opposite pin of another node (output docks to an
+  input on its right) -> preview line, held while the button is down until the pins are 3x that apart (`held_`, `RELEASE_FACTOR`), release -> `take_snap()` (out, in) and the node is docked (pins level, 2 em apart)
+  (`Snap::can_link`: flow inputs must be free; pipelines: link rules pass, link is new, one-source inputs free; the link goes through the same `add_link` as a drawn one). Headless test `caneo_imnodes_test` (simulated mouse: snap + dock, link highlight + insert, clipboard)
+- Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) in every imnodes editor: `src/gui/ImNodesUndo.hpp` (`undo_`, template on the spec):
+  `update(spec, focused)` at the end of the canvas compares with the last committed spec (positions +-0.5 px) and records one
+  step per finished change (mouse up, no active widget); true = spec replaced -> `positions_dirty_`. FlowEditor `reset()`s on
+  another flow. Tested in `caneo_imnodes_test`
 - Ctrl+C / Ctrl+V in every imnodes editor: `src/gui/ImNodesClipboard.hpp` (`clip_`, template on node / link spec): selected
   blocks + links between them, paste at the mouse (new ids, `fix(copy, original)`: unique names; Pipeline: device blocks =
   `new_node(type)` = next free channels, gRPC channels cleared; ETH: unique stream names, next udp_in port), `select_pasted()` next frame
@@ -328,7 +334,8 @@ A CAN bus visualization and send tool written in C++23.
   positions; stored positions stay unscaled), right-drag / middle / Alt+left-drag = pan, Shift+wheel sideways, toolbar -/+/100%/Fit,
   Space = fit the whole diagram like Simulink (`want_fit()` + `fit(ids, canvas)`)
 - `FlowsWindow` ("Flows###flows_tab", tab next to Graphs; `Gui::render_flows()` docks it there once when the id has no ini
-  entry) = tiles (up to 4 per row by width: play/stop button top right, name, state, blocks via `FlowEditorWindow::block_label()`;
+  entry) = tiles (up to 4 per row by width: play/stop button top right, name, state, block count, diagram miniature
+  `FlowEditorWindow::draw_preview()` (chips in the type colour + bezier links; sizes from `node_sizes()`, recorded by the editor, else estimated);
   right-click open / run-stop / duplicate / delete; an unapplied new flow has its own tile) + big "+"; click = `editing_`: the
   live `FlowEditorWindow` (owned by Gui as `flow_editor_`, no window of its own) is drawn inside via `render_contents()`; its
   home button (`set_home()` -> `show_tiles()`) and Delete go back. `show_editor()` for New flow / Add guard
@@ -379,7 +386,8 @@ A CAN bus visualization and send tool written in C++23.
   (applies graphs/actions/gui live; channel changes need restart), `request_restart()` -> `run_gui` returns true -> `main` execs
 - `GuiStyle` — fonts (embedded Roboto/Cousine, see `cmake/EmbedFile.cmake`) rebuilt at `16px * scale`, style scaling, theme
 - Windows: `TraceContainerWindow`/`TraceWindow`, `GraphWindow` (ring buffer + min/max decimation, Live/Paused,
-  Auto-Y, Fit, Default; no tabs: overview = 4 tiles per row (`render_tile`: name + signal names with axis, no plot) + big "+" tile,
+  Auto-Y, Fit, Default; no tabs: overview = 4 tiles per row (`render_tile`: name, signal names with colour swatch (axis if more than one, at most half the tile), mini plot of
+  the current window (live: newest `x_range`, paused: view; `decimate()`, each Y axis own range, colours = ImPlot colormap order)) + big "+" tile,
   click = `open_graph_` big view (`render_big`, toolbar + home button -> tiles); `request_add(SignalRef)` = pick mode on the
   tiles (click tile -> axis popup, "+" = new graph with the signal), `membership()` / `key()` / `show_graph()` (opens big) for
   the Trace buttons: graph button per signal, blue ">" once plotted (several graphs -> popup)), `SendWindow` (tab per channel = list: "Raw frame" row + DBC messages; a click replaces the list with that editor
@@ -451,3 +459,15 @@ A CAN bus visualization and send tool written in C++23.
 - `sets_` (trace data) guarded by `mutex_` (written by asio thread, read by ftxui thread)
 - `ActionHandler::snapshot_` guarded by `snapshot_mutex_` (written by asio thread, read by ftxui thread)
 - `ActionHandler` action list (`actions_`) only accessed on the asio thread (via `boost::asio::post`)
+
+## Plot zoom and SVG export (`src/gui/PlotZoomRect.hpp`, `src/gui/SvgPlot.*`)
+- `PlotZoomRect`: right-drag zoom rectangle (narrow = Y only, flat = X only), used by DebugView and GraphWindow;
+  `PlotZoomRect::Input` (RAII) swaps ImPlot's input map while those plots are drawn (box select off, menu = middle button),
+  so XcpView keeps ImPlot's default. GraphWindow: rectangle pauses, one-shot `set_x` / `set_y` per axis, `undo` stack (Ctrl+Z / Backspace)
+- GraphWindow: Space (window hovered) = `fit_all()` (zoom out to all recorded data, stays paused, undoable)
+- `SvgViewer` (`src/gui/SvgViewer.*`, `svg_viewer()` singleton, floating window drawn by `Gui::run` in every mode): own SVG subset
+  parser (`SvgDocument`: rect/line/poly*/circle/ellipse/path incl. curves/text/clipPath rect, style attr; no transforms / gradients),
+  drawn with ImDrawList (vector, sharp at any zoom); wheel zoom, drag pan, Fit / Space / double-click, reload on file change.
+  File > "Open SVG..."; both SVG exports open the file in it
+- "SVG" button (GraphWindow big view, DebugView plot toolbar): `svg_plot(title, x_label, panels)` -> stand-alone SVG (white,
+  nice ticks, grid, up to 3 Y axes, legend, min/max decimation per pixel column, clip per panel), `write_svg()`

@@ -4,6 +4,7 @@
 #include "FileBrowser.hpp"
 #include "ImNodesClipboard.hpp"
 #include "ImNodesInsert.hpp"
+#include "ImNodesUndo.hpp"
 #include "ImNodesPan.hpp"
 #include "Window.hpp"
 #include "setup/CanDevices.hpp"
@@ -78,6 +79,7 @@ private:
     std::string           theme_;
     ImNodesZoom           zoom_;
     ImNodesInsert         ins_;   // drop a block onto a link
+    ImNodesUndo<PipelineSpec> undo_;   // Ctrl+Z / Ctrl+Y
     ImNodesClipboard<PipelineNodeSpec, PipelineLinkSpec> clip_;   // Ctrl+C / Ctrl+V
     std::string           link_error_;   // rejected link (shown above the canvas)
 

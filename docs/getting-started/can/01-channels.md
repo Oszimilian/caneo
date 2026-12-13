@@ -26,15 +26,17 @@ All channels are set up graphically in **Settings > Channels**. A channel is a s
    `vn1630_571234_ch1`.
 4. **Connect** by dragging from an output port (right) to an input port (left). Select a block or link and
    press **Del** to remove it.
-   **Snap:** drag a block so that one of its ports comes close to a matching port of another block (a blue
-   line shows the pair) and release - the link is made. Only links the rules below allow snap, and an input
-   that takes one source (Baudrate, Decode, XCP, Switch) must be free.
+   **Docking (snap):** drag a block so that one of its ports comes close to a matching port of another block (a
+   blue line and "release to connect" show the pair) and release: the link is made and the block lines up next to
+   the other one. Once proposed, the link stays while you keep the mouse button down, until you move about three
+   times as far away again; so small jitters do not lose it. Only links the rules below allow snap, and an input that takes one source (Baudrate, Decode,
+   XCP, Switch) must be free.
    **Copy / paste:** select blocks and press **Ctrl+C**, then **Ctrl+V** pastes them at the mouse (links between
    the copied blocks come along). Adapter / vcan blocks get the next free channels, XCP blocks a new name.
    **Insert a block into a connection:** drag a block that is not connected yet onto a connection (the
-   connection turns blue) and drop it. The block shows a blue **insert?** button; click it and confirm, and the
-   block is wired in between (e.g. a Decode block between Baudrate and Live view). This works in every block
-   editor (channels, flows, ETH).
+   connection turns blue, "release to insert here") and drop it: the block is wired in between (e.g. a Decode
+   block between Baudrate and Live view). Only where it fits the chain (adapter -> Baudrate -> Decode -> Live view /
+   Log). Docking and inserting work the same in every block editor (channels, flows, ETH).
    One output goes through **at most one Decode** block, and Live view / Log then hang behind the Decode block,
    not next to it: connecting Baudrate -> Decode moves existing Baudrate -> Live view / Log links behind the
    Decode block, and Baudrate -> Live view is refused while that output feeds a Decode block (a red hint above
@@ -60,7 +62,8 @@ All channels are set up graphically in **Settings > Channels**. A channel is a s
    for the password once (pkexec / sudo), and only if something has to change.
 
 **Navigation in the canvas** (the same in every block editor of caneo): mouse wheel = zoom, right-drag or
-middle-drag = pan, **Space** or **Fit** = show everything.
+middle-drag = pan, **Space** or **Fit** = show everything. **Ctrl+Z** undoes the last change (block added,
+moved, deleted, linked, value edited), **Ctrl+Y** or **Ctrl+Shift+Z** redoes it.
 
 ## The resulting config
 

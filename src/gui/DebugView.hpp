@@ -1,5 +1,6 @@
 #pragma once
 
+#include "PlotZoomRect.hpp"
 #include "FileBrowser.hpp"
 #include "FlowEditorWindow.hpp"
 #include "config/Config.hpp"
@@ -42,7 +43,7 @@ public:
     friend std::ostream& operator<<(std::ostream& os, const DebugView& view);
 
 private:
-    enum class Browse { None, Log, Dbc, Csv };
+    enum class Browse { None, Log, Dbc, Csv, Svg };
 
     struct Plot {
         std::vector<std::size_t> series;   // indices into LogDocument::Data::series
@@ -101,6 +102,7 @@ private:
     void render_plot_toolbar();
     void record_view(PlotTab& tab, const PlotTab::View& now);
     void undo_view(PlotTab& tab);
+    std::string export_svg(const PlotTab& tab, const std::filesystem::path& path) const;   // error text, empty = ok
     void default_view(PlotTab& tab);
     void render_dialogs();
     void add_signal(std::size_t plot, std::size_t series_idx);
@@ -130,9 +132,7 @@ private:
     bool              stairs_       = false;
     bool              cursor_valid_ = false;   // a plot was hovered last frame
     double            cursor_x_     = 0.0;
-    int               zoom_plot_    = -1;      // plot with a right-drag zoom in progress
-    ImVec2            zoom_start_{};           // drag start (screen)
-    double            zoom_x0_ = 0.0, zoom_y0_ = 0.0;   // drag start (plot coordinates)
+    PlotZoomRect      zoom_rect_;              // right-drag zoom rectangle
     bool              meas_x_       = false;   // vertical measurement cursors A / B
     bool              meas_y_       = false;   // horizontal measurement cursors per plot
     bool              meas_x_init_  = false;

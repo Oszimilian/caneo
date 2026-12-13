@@ -1,13 +1,14 @@
 #pragma once
 
-// Drop a block onto a link to insert it there (Simulink-like), shared by every imnodes editor:
-//   - the editor opens its nodes with begin_node and its attributes through begin_in / end_in / begin_out /
-//     end_out, so the pin positions of the frame are known (node border, attribute row);
-//   - after EndNodeEditor it calls update(): while a block is dragged the link under it is highlighted
-//     (highlighted(i) -> push a link colour), when it is dropped there the block remembers that link;
-//   - inside the block (after the title bar) node_button() draws a connect symbol; a click opens the question
-//     "insert ... between A and B?" (popup(), called outside the editor) -> the editor rewires: insert_into().
-// Only blocks with no links of their own and at least one input and one output are offered (can_insert).
+// Docking blocks while dragging them (Simulink-like), shared by every imnodes editor so they all feel the same.
+// Both gestures work the same way: while the block is dragged a blue preview shows what will happen (plus a hint
+// at the mouse) and releasing the mouse does it. A snapped block is moved so the new link runs straight.
+//   - snap: a pin of the dragged block near a matching pin of another block -> that link (take_snap())
+//   - insert: a block without links dropped onto a link A -> B -> A -> block -> B (take_insert(), insert_into())
+// The editor opens its nodes with begin_node and its attributes through begin_in / end_in / begin_out / end_out,
+// so the pin positions of the frame are known (node border, attribute row); after EndNodeEditor it calls
+// update() and then takes the results. highlighted(i) -> draw link i in the preview colour.
+// Only blocks with no links of their own and at least one input and one output are inserted (can_insert).
 
 #include <imgui.h>
 #include <imnodes.h>
@@ -18,7 +19,6 @@
 #include <functional>
 #include <map>
 #include <optional>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -30,11 +30,12 @@ public:
     };
     // node id + link index -> may the node go there? (ports, the editor's link rules)
     using CanInsert = std::function<bool(int node, std::size_t link)>;
-    using NameOf    = std::function<std::string(int node)>;
-    // Snap-connect: may out_attr -> in_attr be linked (e.g. input still free)?
+    // Snap-connect: may out_attr -> in_attr be linked (allowed by the editor's rules, input still free)?
     struct Snap {
         std::function<bool(int out_attr, int in_attr)> can_link;
     };
+
+    static constexpr ImU32 COLOR = IM_COL32(40, 150, 220, 255);   // preview colour of every editor
 
     void begin_frame()
     {
@@ -58,10 +59,7 @@ public:
     void end_in()
     {
         ImNodes::EndInputAttribute();
-        // y of the attribute row; x is set in update() from the node rectangle (pins sit on the node border)
-        pins_[current_]     = ImVec2(0, (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) * 0.5f);
-        outs_[current_]     = false;
-        pin_node_[current_] = node_;
+        remember(false);
     }
     void begin_out(int attr, ImNodesPinShape shape = ImNodesPinShape_CircleFilled)
     {
@@ -71,19 +69,14 @@ public:
     void end_out()
     {
         ImNodes::EndOutputAttribute();
-        pins_[current_]     = ImVec2(0, (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) * 0.5f);
-        outs_[current_]     = true;
-        pin_node_[current_] = node_;
+        remember(true);
     }
 
     // Link to draw highlighted this frame (the block being dragged is over it).
     bool highlighted(std::size_t link) const { return hover_link_ && *hover_link_ == link; }
 
     // After ImNodes::EndNodeEditor(). `links` = the editor's links in its order (index = link id).
-    // With `snap`: while a block is dragged, a pin near a matching pin of another block shows a preview line;
-    // released there, take_snap() returns (out attr, in attr) = the link to create.
-    void update(const std::vector<Link>& links, const CanInsert& can_insert,
-                                              const Snap* snap = nullptr)
+    void update(const std::vector<Link>& links, const CanInsert& can_insert, const Snap* snap = nullptr)
     {
         links_ = links;
         hover_link_.reset();
@@ -95,102 +88,57 @@ public:
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             press_node_ = -1;
             int id = -1;
-            if (ImNodes::IsNodeHovered(&id)) {
+            // only a press on the block itself (not on a pin: that draws a link)
+            int pin = -1;
+            if (ImNodes::IsNodeHovered(&id) && !ImNodes::IsPinHovered(&pin)) {
                 press_node_ = id;
                 press_pos_  = ImNodes::GetNodeGridSpacePos(id);
+                held_.reset();
             }
         }
         if (press_node_ < 0) return;
-        const bool moved = dist(ImNodes::GetNodeGridSpacePos(press_node_), press_pos_) > 3.0f;
-        const auto pair  = moved && snap ? snap_pair(press_node_, *snap) : std::nullopt;
-        const auto under = moved && !pair ? link_under(press_node_, can_insert) : std::nullopt;
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            hover_link_ = under;
-            if (pair) draw_snap(*pair);   // preview of the link that would be made
+        if (!std::ranges::any_of(pin_node_, [&](const auto& p) { return p.second == press_node_; })) {
+            press_node_ = -1;   // deleted (or a block without pins: nothing to dock)
             return;
         }
-        // released: snap -> link; else remember the link under the block (or forget an old offer)
+        const bool moved = dist(ImNodes::GetNodeGridSpacePos(press_node_), press_pos_) > 3.0f;
+        // Hysteresis: a proposed link stays while the button is held until its pins are RELEASE_FACTOR times the
+        // snap distance apart; only then a new pair (or a link to insert into) is looked for.
+        if (held_ && !(pins_.contains(held_->first) && pins_.contains(held_->second) &&
+                       dist(pins_[held_->first], pins_[held_->second]) <= snap_distance() * RELEASE_FACTOR))
+            held_.reset();
+        if (!held_ && moved && snap) held_ = snap_pair(press_node_, *snap);
+        const auto pair  = held_;
+        const auto under = moved && !pair ? link_under(press_node_, can_insert) : std::nullopt;
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {   // preview while dragging
+            hover_link_ = under;
+            if (pair) draw_snap(*pair);
+            if (pair || under) {
+                ImGui::BeginTooltip();
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(COLOR), pair ? "release to connect" : "release to insert here");
+                ImGui::EndTooltip();
+            }
+            return;
+        }
+        // released: do it and line the block up with the new connection
         if (pair) {
             snapped_ = pair;
-            offer_.erase(press_node_);
-        } else if (moved) {
-            if (under) offer_[press_node_] = endpoints(*under);
-            else offer_.erase(press_node_);
+            dock(press_node_, *pair);
+        } else if (under) {   // stays where it was dropped (moving it could cover other blocks)
+            inserted_ = std::make_pair(press_node_, *under);
         }
         press_node_ = -1;
+        held_.reset();
     }
+
+    // Snap distance (pin to pin) and how much further the pins may part before a proposed link is dropped.
+    static float snap_distance() { return ImGui::GetFontSize() * 3.0f; }
+    static constexpr float RELEASE_FACTOR = 3.0f;
 
     // After update(): the link a snap made on release, (out attr, in attr), once.
     std::optional<std::pair<int, int>> take_snap() { return std::exchange(snapped_, std::nullopt); }
-
-    // Inside the node, after EndNodeTitleBar(): the connect symbol when the block was dropped on a link.
-    void node_button(int node)
-    {
-        const auto it = offer_.find(node);
-        if (it == offer_.end()) return;
-        if (!find_link(it->second)) {   // the link is gone
-            offer_.erase(it);
-            return;
-        }
-        const float  h  = ImGui::GetFrameHeight();
-        const ImVec2 p  = ImGui::GetCursorScreenPos();
-        ImGui::PushID(node);
-        const bool clicked = ImGui::InvisibleButton("##insert", ImVec2(h * 4.2f, h));
-        const bool hovered = ImGui::IsItemHovered();
-        ImGui::PopID();
-        ImDrawList* dl  = ImGui::GetWindowDrawList();
-        const ImU32 col = IM_COL32(40, 150, 220, 255);
-        dl->AddRectFilled(p, ImVec2(p.x + h * 4.2f, p.y + h), hovered ? IM_COL32(40, 150, 220, 70) : IM_COL32(40, 150, 220, 35),
-                          h * 0.25f);
-        // connect symbol: o--o with an arrow into a box
-        const float cy = p.y + h * 0.5f, r = h * 0.16f;
-        dl->AddCircleFilled(ImVec2(p.x + h * 0.35f, cy), r, col);
-        dl->AddLine(ImVec2(p.x + h * 0.35f, cy), ImVec2(p.x + h * 0.75f, cy), col, 2.0f);
-        dl->AddRect(ImVec2(p.x + h * 0.75f, cy - h * 0.22f), ImVec2(p.x + h * 1.15f, cy + h * 0.22f), col, 2.0f, 0, 2.0f);
-        dl->AddLine(ImVec2(p.x + h * 1.15f, cy), ImVec2(p.x + h * 1.55f, cy), col, 2.0f);
-        dl->AddCircleFilled(ImVec2(p.x + h * 1.55f, cy), r, col);
-        dl->AddText(ImVec2(p.x + h * 1.85f, p.y + (h - ImGui::GetFontSize()) * 0.5f), col, "insert?");
-        if (hovered) ImGui::SetTooltip("Dropped on a connection: click to insert this block there");
-        if (clicked) {
-            ask_node_ = node;
-            open_     = true;
-        }
-    }
-
-    // Outside the editor (same ID scope as the editor window). Returns (node, link index) once confirmed.
-    std::optional<std::pair<int, std::size_t>> popup(const NameOf& name_of)
-    {
-        constexpr const char* ID = "Insert block##imnodes_insert";
-        if (open_) {
-            ImGui::OpenPopup(ID);
-            open_ = false;
-        }
-        std::optional<std::pair<int, std::size_t>> result;
-        if (!ImGui::BeginPopup(ID)) return result;
-        const auto it = offer_.find(ask_node_);
-        const auto li = it != offer_.end() ? find_link(it->second) : std::nullopt;
-        if (!li) {
-            ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
-            return result;
-        }
-        const auto& l = links_[*li];
-        ImGui::Text("Insert \"%s\" between", name_of(ask_node_).c_str());
-        ImGui::Text("  %s  ->  %s ?", name_of(l.from_node).c_str(), name_of(l.to_node).c_str());
-        ImGui::Spacing();
-        if (ImGui::Button("Insert")) {
-            result = std::make_pair(ask_node_, *li);
-            offer_.erase(ask_node_);
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("No")) {
-            offer_.erase(ask_node_);
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
-        return result;
-    }
+    // After update(): a block dropped on a link, (node, link index), once -> the editor calls insert_into().
+    std::optional<std::pair<int, std::size_t>> take_insert() { return std::exchange(inserted_, std::nullopt); }
 
     // Rewires links[idx] = A -> B into A -> node (input 0) and node (output 0) -> B. L: {from_node, from_port, to_node, to_port}.
     template <class L>
@@ -208,7 +156,7 @@ public:
         links.push_back(b);
     }
 
-    // Does a block have any link? (blocks that are already wired are not offered)
+    // Does a block have any link? (blocks that are already wired are not inserted)
     template <class L>
     static bool has_links(const std::vector<L>& links, int node)
     {
@@ -217,22 +165,49 @@ public:
 
 private:
     static float dist(ImVec2 a, ImVec2 b) { return std::hypot(a.x - b.x, a.y - b.y); }
+    static float gap() { return ImGui::GetFontSize() * 2.0f; }   // length of a docked link
+
+    void remember(bool out)
+    {
+        // y of the attribute row; x is set in update() from the node rectangle (pins sit on the node border)
+        pins_[current_]     = ImVec2(0, (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) * 0.5f);
+        outs_[current_]     = out;
+        pin_node_[current_] = node_;
+    }
+
+    static void move_node(int node, ImVec2 delta)
+    {
+        const ImVec2 p = ImNodes::GetNodeScreenSpacePos(node);
+        ImNodes::SetNodeScreenSpacePos(node, ImVec2(p.x + delta.x, p.y + delta.y));
+    }
+
+    // Snapped: the dragged pin moves level with the other one, a short straight link apart.
+    void dock(int node, std::pair<int, int> link) const
+    {
+        const auto a = pins_.find(link.first), b = pins_.find(link.second);   // output, input
+        if (a == pins_.end() || b == pins_.end()) return;
+        const bool   dragged_out = pin_node_.at(link.first) == node;
+        const ImVec2 mine  = dragged_out ? a->second : b->second;
+        const ImVec2 other = dragged_out ? b->second : a->second;
+        // output on the left of the input, `gap` apart
+        const float want_x = dragged_out ? other.x - gap() : other.x + gap();
+        move_node(node, ImVec2(want_x - mine.x, other.y - mine.y));
+    }
 
     void draw_snap(std::pair<int, int> link) const
     {
         const auto a = pins_.find(link.first), b = pins_.find(link.second);
         if (a == pins_.end() || b == pins_.end()) return;
-        ImDrawList* dl  = ImGui::GetWindowDrawList();
-        const ImU32 col = IM_COL32(40, 150, 220, 255);
-        dl->AddLine(a->second, b->second, col, 3.0f);
-        dl->AddCircle(a->second, ImGui::GetFontSize() * 0.45f, col, 0, 2.0f);
-        dl->AddCircle(b->second, ImGui::GetFontSize() * 0.45f, col, 0, 2.0f);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddLine(a->second, b->second, COLOR, 3.0f);
+        dl->AddCircle(a->second, ImGui::GetFontSize() * 0.45f, COLOR, 0, 2.0f);
+        dl->AddCircle(b->second, ImGui::GetFontSize() * 0.45f, COLOR, 0, 2.0f);
     }
 
     // Closest pair (pin of the dragged node, opposite pin of another node) within snap distance.
     std::optional<std::pair<int, int>> snap_pair(int node, const Snap& snap) const
     {
-        const float max_d = ImGui::GetFontSize() * 1.5f;
+        const float max_d = snap_distance();
         std::optional<std::pair<int, int>> best;
         float best_d = max_d;
         for (const auto& [a, pa] : pins_) {
@@ -240,6 +215,8 @@ private:
             const bool a_out = outs_.at(a);
             for (const auto& [b, pb] : pins_) {
                 if (outs_.at(b) == a_out || pin_node_.at(b) == node) continue;
+                // an output docks to an input on its right (not behind the other block)
+                if (a_out ? pb.x < pa.x - max_d * 0.5f : pa.x < pb.x - max_d * 0.5f) continue;
                 const float d = dist(pa, pb);
                 if (d >= best_d) continue;
                 const int out_attr = a_out ? a : b, in_attr = a_out ? b : a;
@@ -249,14 +226,6 @@ private:
             }
         }
         return best;
-    }
-
-    std::pair<int, int> endpoints(std::size_t i) const { return {links_[i].from_attr, links_[i].to_attr}; }
-    std::optional<std::size_t> find_link(std::pair<int, int> ends) const
-    {
-        for (std::size_t i = 0; i < links_.size(); ++i)
-            if (links_[i].from_attr == ends.first && links_[i].to_attr == ends.second) return i;
-        return std::nullopt;
     }
 
     // The link whose curve runs through the block's rectangle (the one with the most samples inside).
@@ -290,17 +259,16 @@ private:
         return best;
     }
 
-    std::map<int, ImVec2>              pins_;          // attribute id -> pin position (this frame)
-    std::map<int, bool>                outs_;          // attribute id -> output pin
-    std::map<int, int>                 pin_node_;      // attribute id -> node
-    int                                node_ = 0;      // node between begin_node and the next one
-    std::optional<std::pair<int, int>> snapped_;  // released next to a pin: the link to make
-    std::vector<Link>                  links_;
-    int                                current_ = 0;
-    int                                press_node_ = -1;
-    ImVec2                             press_pos_{};
-    std::optional<std::size_t>         hover_link_;
-    std::map<int, std::pair<int, int>> offer_;         // node -> link (from attr, to attr) it was dropped on
-    int                                ask_node_ = -1;
-    bool                               open_ = false;
+    std::map<int, ImVec2>                       pins_;       // attribute id -> pin position (this frame)
+    std::map<int, bool>                         outs_;       // attribute id -> output pin
+    std::map<int, int>                          pin_node_;   // attribute id -> node
+    int                                         node_ = 0;   // node between begin_node and the next one
+    std::optional<std::pair<int, int>>          held_;       // proposed link while dragging (hysteresis)
+    std::optional<std::pair<int, int>>          snapped_;    // released next to a pin: the link to make
+    std::optional<std::pair<int, std::size_t>>  inserted_;   // released on a link: (node, link)
+    std::vector<Link>                           links_;
+    int                                         current_ = 0;
+    int                                         press_node_ = -1;
+    ImVec2                                      press_pos_{};
+    std::optional<std::size_t>                  hover_link_;
 };

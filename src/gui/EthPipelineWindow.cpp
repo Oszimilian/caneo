@@ -172,7 +172,6 @@ void EthPipelineWindow::render_node(PipelineNodeSpec& n)
     ImNodes::BeginNodeTitleBar();
     ImGui::TextUnformatted(ti.label);
     ImNodes::EndNodeTitleBar();
-    ins_.node_button(n.id);
 
     if (eth::in_ports(n) > 0) {
         ins_.begin_in(attr_id(n.id, false, 0));
@@ -363,7 +362,7 @@ void EthPipelineWindow::render_contents()
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     zoom_.toolbar(ImVec2(avail.x * 0.5f, avail.y * 0.5f));
     ImGui::SameLine();
-    ImGui::TextDisabled("wheel = zoom, right-drag = pan, Space = fit");
+    ImGui::TextDisabled("wheel = zoom, right-drag = pan, Space = fit, Ctrl+Z = undo");
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const ImVec2 canvas = ImGui::GetContentRegionAvail();
     zoom_.begin();
@@ -378,7 +377,7 @@ void EthPipelineWindow::render_contents()
     for (std::size_t i = 0; i < p.links.size(); ++i) {
         const auto& l = p.links[i];
         const bool hl = ins_.highlighted(i);   // a block is dragged over this link
-        if (hl) ImNodes::PushColorStyle(ImNodesCol_Link, IM_COL32(40, 150, 220, 255));
+        if (hl) ImNodes::PushColorStyle(ImNodesCol_Link, ImNodesInsert::COLOR);
         ImNodes::Link(static_cast<int>(i), attr_id(l.from_node, true, l.from_port), attr_id(l.to_node, false, l.to_port));
         if (hl) ImNodes::PopColorStyle();
     }
@@ -421,18 +420,14 @@ void EthPipelineWindow::render_contents()
         const bool single = to->type == "proto_decode" || to->type == "proto_encode" || to->type == "udp_out";
         return !single || std::ranges::none_of(p.links, [&](const auto& o) { return o.to_node == l.to_node; });
     };
-    const auto name_of = [&](int id) {
-        const auto* n = find(id);
-        return n ? std::string(block_type_info(n->type).label) : std::string("?");
-    };
-    {   // drop a block onto a link -> offer to insert it there
+    {   // drop a block onto a link / dock a pin to a matching pin (ImNodesInsert, the same in every editor)
         std::vector<ImNodesInsert::Link> il;
         for (const auto& l : p.links)
             il.push_back({l.from_node, attr_id(l.from_node, true, l.from_port), l.to_node, attr_id(l.to_node, false, l.to_port)});
         const ImNodesInsert::Snap snap{snap_ok};
         ins_.update(il, can_insert, &snap);
     }
-    if (const auto done = ins_.popup(name_of)) ImNodesInsert::insert_into(p.links, done->second, done->first);
+    if (const auto done = ins_.take_insert()) ImNodesInsert::insert_into(p.links, done->second, done->first);
 
     // new link (drawn or snapped)
     const auto add_link = [&](const PipelineLinkSpec& l) {
@@ -501,6 +496,9 @@ void EthPipelineWindow::render_contents()
             ImNodes::ClearNodeSelection();
         }
     }
+
+    // Ctrl+Z / Ctrl+Y: one step per finished change
+    if (undo_.update(p, ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))) positions_dirty_ = true;
 
     if (open_add_popup_) {
         ImGui::OpenPopup("##eth_add_block");

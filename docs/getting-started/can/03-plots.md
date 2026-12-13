@@ -3,7 +3,8 @@
 [Getting started](../README.md) > CAN > Plots
 
 Live plots live in the **Graphs** window of **CAN > Live**. Its start page shows all graphs as tiles, four per
-row, each listing the signals it shows; the last tile is a big **+** for a new graph. **Click a tile** to show that graph
+row, each listing its signals (with their line colour) above a small live preview of the current time window
+(every Y axis scaled to its own data; "paused" when the graph is frozen); the last tile is a big **+** for a new graph. **Click a tile** to show that graph
 big with all controls; the **home button** at the top right goes back to the tiles. A graph can show any number of
 signals on up to three Y axes.
 
@@ -26,6 +27,15 @@ signals on up to three Y axes.
 | Control | What it does |
 |---|---|
 | **Live / Paused** | Follow the newest data, or freeze the view. Dragging the plot pauses it. |
+| Right-drag | Zoom rectangle, as in Debug: a narrow rectangle zooms Y only, a flat one X only. Pauses the graph. |
+| **Ctrl+Z** / Backspace | Undo the last zoom rectangle (over the plot). |
+| Middle click | Plot menu of ImPlot. |
+| **Space** | Zoom out to everything recorded so far (stays paused; Ctrl+Z goes back). |
+| **SVG** | Saves the graph as shown (visible time range and Y axes) as an SVG picture, e.g. for a report, and shows it in the **SVG Viewer**. |
+
+**SVG Viewer:** a floating window that shows exported pictures (and other simple SVG files): **File > Open SVG...**,
+the list of the pictures shown in this session, mouse wheel = zoom, drag = pan, **Fit** / Space / double-click = whole
+picture. It reloads the file when it changes.
 | Window (e.g. `20 s`) | Visible time span; the mouse wheel over the plot changes it too. |
 | **Auto Y** | Scale the Y axes to the visible data. Zooming the Y axis switches it off. |
 | **Fit** | Show everything recorded so far. |

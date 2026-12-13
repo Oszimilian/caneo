@@ -15,6 +15,8 @@ XcpCanTransport::XcpCanTransport(std::string interface, uint32_t tx_id, uint32_t
 XcpCanTransport::~XcpCanTransport() = default;
 void XcpCanTransport::send(std::span<const uint8_t>) {}
 std::optional<std::vector<uint8_t>> XcpCanTransport::receive(std::chrono::microseconds) { return std::nullopt; }
+std::string XcpCanTransport::tx_report() const { return {}; }
+std::string XcpCanTransport::link_report() const { return {}; }
 
 std::ostream& operator<<(std::ostream& os, const XcpCanTransport& t)
 {

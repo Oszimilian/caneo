@@ -1,4 +1,6 @@
 #include "DebugView.hpp"
+#include "SvgPlot.hpp"
+#include "SvgViewer.hpp"
 
 #include "AppState.hpp"
 #include "debug/CsvExport.hpp"
@@ -431,14 +433,9 @@ void DebugView::view_dbc(const std::string& path)
 
 void DebugView::render()
 {
-    // The right mouse button is used for the zoom rectangle (render_plots) instead of ImPlot's own
-    // box selection: that one is parked on an unreachable modifier, the plot menu moves to the middle button.
-    if (ImPlot::GetCurrentContext()) {
-        auto& im = ImPlot::GetInputMap();
-        im.Select    = ImGuiMouseButton_Middle;
-        im.SelectMod = ImGuiMod_Alt | ImGuiMod_Shift | ImGuiMod_Super;
-        im.Menu      = ImGuiMouseButton_Middle;
-    }
+    // The right mouse button is used for the zoom rectangle (render_plots) instead of ImPlot's own box
+    // selection; the plot menu moves to the middle button. Restored at the end, other plots keep the default.
+    const PlotZoomRect::Input plot_input;
 
     if (doc_.poll())
         on_data_changed();
@@ -921,13 +918,15 @@ void DebugView::render_plot_toolbar()
         undo_view(tab);
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("Undo the last zoom / pan / Default  [Delete / Backspace]");
+        ImGui::SetTooltip("Undo the last zoom / pan / Default  [Ctrl+Z / Backspace]");
     ImGui::SameLine();
 
     // Shortcuts, not while typing into a text field
     if (!ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
         if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) default_view(tab);
-        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false)) undo_view(tab);
+        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false) ||
+            ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z))
+            undo_view(tab);
     }
     ImGui::BeginDisabled(!doc_.loaded() || doc_.busy());
     if (ImGui::Button("Export CSV"))
@@ -935,6 +934,13 @@ void DebugView::render_plot_toolbar()
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("Exports every signal of the log (and the flow results) as CSV: time_s,signal,unit,value");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(tab.xy || !doc_.loaded());
+    if (ImGui::Button("SVG"))
+        browse_ = Browse::Svg;
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Export the plots of this tab as shown (visible range) as an SVG picture");
     ImGui::SameLine();
     if (ImGui::Button("Spectrum"))
         spectrum_open_ = true;
@@ -962,6 +968,36 @@ void DebugView::render_plot_toolbar()
     ImGui::Checkbox("Stairs", &stairs_);
     ImGui::SameLine();
     ImGui::TextDisabled("Drag signals into a plot; right-drag = zoom rectangle (narrow: Y only, flat: X only); legend right-click = remove.");
+}
+
+// The plots of a tab as they are shown: shared X range, each plot's Y range, same colours as ImPlot assigns them.
+std::string DebugView::export_svg(const PlotTab& tab, const std::filesystem::path& path) const
+{
+    const auto& d = doc_.data();
+    std::vector<SvgPanel> panels;
+    std::map<std::size_t, int> colour;   // series -> colormap index (ImPlot: in order of first appearance)
+    for (std::size_t pi = 0; pi < tab.plots.size(); ++pi) {
+        const auto& plot = tab.plots[pi];
+        SvgPanel panel;
+        panel.x0     = tab.last_valid ? tab.last.x0 : 0.0;
+        panel.x1     = tab.last_valid ? tab.last.x1 : d.duration;
+        panel.stairs = stairs_;
+        if (tab.last_valid && pi < tab.last.y.size()) panel.y[0] = tab.last.y[pi];
+        for (const std::size_t si : plot.series) {
+            if (si >= d.series.size()) continue;
+            const auto& src = d.series[si];
+            const auto [it, fresh] = colour.try_emplace(si, static_cast<int>(colour.size()));
+            SvgSeries out;
+            out.label = src.unit.empty() ? src.label : src.label + " [" + src.unit + "]";
+            out.color = ImGui::ColorConvertFloat4ToU32(ImPlot::GetColormapColor(it->second));
+            out.x     = src.t;
+            out.y     = src.v;
+            panel.series.push_back(std::move(out));
+        }
+        panels.push_back(std::move(panel));
+    }
+    if (panels.empty()) return "Nothing to export";
+    return write_svg(path, svg_plot(std::filesystem::path(log_path_).filename().string(), "t [s]", panels));
 }
 
 void DebugView::default_view(PlotTab& tab)
@@ -1224,47 +1260,11 @@ void DebugView::render_plots(PlotTab& tab)
             ImPlot::EndDragDropTarget();
         }
 
-        // Right-drag zoom rectangle (like VSignalizer): a narrow rectangle zooms Y only, a flat one X only,
-        // otherwise both axes.
-        {
-            const ImGuiIO& io = ImGui::GetIO();
-            if (ImPlot::IsPlotHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-                const ImPlotPoint p = ImPlot::GetPlotMousePos();
-                zoom_plot_  = static_cast<int>(pi);
-                zoom_start_ = io.MousePos;
-                zoom_x0_    = p.x;
-                zoom_y0_    = p.y;
-            }
-            if (zoom_plot_ == static_cast<int>(pi)) {
-                constexpr float SMALL = 14.0f, MIN_DRAG = 4.0f;   // px
-                if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                    zoom_plot_ = -1;
-                } else {
-                    const float dx = std::abs(io.MousePos.x - zoom_start_.x), dy = std::abs(io.MousePos.y - zoom_start_.y);
-                    const bool  narrow = dx < SMALL, flat = dy < SMALL;
-                    const bool  y_only = narrow && !flat && dy >= MIN_DRAG, x_only = flat && !narrow && dx >= MIN_DRAG;
-
-                    const ImVec2 pp = ImPlot::GetPlotPos(), ps = ImPlot::GetPlotSize();
-                    ImVec2       a = zoom_start_, b = io.MousePos;
-                    if (y_only) { a.x = pp.x; b.x = pp.x + ps.x; }
-                    if (x_only) { a.y = pp.y; b.y = pp.y + ps.y; }
-                    if (y_only || x_only || (!narrow && !flat)) {
-                        ImDrawList* dl = ImPlot::GetPlotDrawList();
-                        ImPlot::PushPlotClipRect();
-                        dl->AddRectFilled(a, b, IM_COL32(60, 130, 230, 50));
-                        dl->AddRect(a, b, IM_COL32(60, 130, 230, 220));
-                        ImPlot::PopPlotClipRect();
-                    }
-
-                    if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
-                        zoom_plot_ = -1;
-                        const ImPlotPoint p = ImPlot::GetPlotMousePos();
-                        const auto xr = std::minmax(zoom_x0_, p.x), yr = std::minmax(zoom_y0_, p.y);
-                        if (y_only || (!narrow && !flat)) plot.zoom_y = std::pair{yr.first, yr.second};
-                        if (x_only || (!narrow && !flat)) plot.zoom_x = std::pair{xr.first, xr.second};
-                    }
-                }
-            }
+        // Right-drag zoom rectangle (like VSignalizer): narrow = Y only, flat = X only, else both
+        if (const auto r = zoom_rect_.update(static_cast<int>(pi))) {
+            const ImPlotPoint p0 = ImPlot::PixelsToPlot(r->a), p1 = ImPlot::PixelsToPlot(r->b);
+            if (r->y) plot.zoom_y = std::pair{std::min(p0.y, p1.y), std::max(p0.y, p1.y)};
+            if (r->x) plot.zoom_x = std::pair{std::min(p0.x, p1.x), std::max(p0.x, p1.x)};
         }
 
         // any manual zoom / pan hands the Y axis back to the user
@@ -1278,7 +1278,7 @@ void DebugView::render_plots(PlotTab& tab)
             cursor_x_    = ImPlot::GetPlotMousePos().x;
 
             // values at the cursor (sample-and-hold)
-            if (!plot.series.empty() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && zoom_plot_ < 0) {
+            if (!plot.series.empty() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !zoom_rect_.active()) {
                 ImGui::BeginTooltip();
                 ImGui::Text("t = %.4f s", cursor_x_);
                 for (const std::size_t si : plot.series) {
@@ -1498,6 +1498,9 @@ void DebugView::render_dialogs()
             std::filesystem::path start = log_path_.empty() ? state_.config().log_dir().value_or(std::filesystem::path{})
                                                             : expand_path(log_path_);
             browser_.open("Open log", FileBrowser::Mode::Open, {".mcap", ".blf"}, start);
+        } else if (browse_ == Browse::Svg) {
+            auto start = expand_path(log_path_);
+            browser_.open("Export plots as SVG", FileBrowser::Mode::Save, {".svg"}, start.replace_extension(".svg"));
         } else if (browse_ == Browse::Csv) {
             auto start = expand_path(log_path_);
             browser_.open("Export all signals", FileBrowser::Mode::Save, {".csv"}, start.replace_extension(".csv"));
@@ -1512,6 +1515,12 @@ void DebugView::render_dialogs()
     if (const auto chosen = browser_.render()) {
         if (pending_ == Browse::Log) {
             load(chosen->string());
+        } else if (pending_ == Browse::Svg) {
+            auto path = *chosen;
+            if (path.extension().empty()) path.replace_extension(".svg");
+            const auto err = current_tab_ < tabs_.size() ? export_svg(tabs_[current_tab_], path) : std::string("no plot");
+            state_.set_status(err.empty() ? std::format("Saved {}", path.string()) : err, !err.empty());
+            if (err.empty()) svg_viewer().open(path);
         } else if (pending_ == Browse::Csv) {
             std::size_t rows = 0;
             auto        path = *chosen;

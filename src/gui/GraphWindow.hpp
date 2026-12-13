@@ -1,16 +1,20 @@
 #pragma once
 
+#include "FileBrowser.hpp"
+#include "PlotZoomRect.hpp"
 #include "Window.hpp"
 #include "config/Config.hpp"
 
 #include <imgui.h>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -116,6 +120,18 @@ private:
         std::vector<double> px, py;
     };
 
+    // A view to go back to (zoom undo).
+    struct View {
+        bool   follow = true, auto_y = true;
+        double x0 = 0.0, x1 = 0.0;
+        std::array<std::pair<double, double>, 3> y{};
+
+        friend std::ostream& operator<<(std::ostream& os, const View& v)
+        {
+            return os << "View{" << (v.follow ? "live" : "paused") << ", x " << v.x0 << ".." << v.x1 << "}";
+        }
+    };
+
     struct GraphTab {
         std::string               name;
         std::vector<SignalSeries> series;
@@ -130,6 +146,9 @@ private:
         bool                      fit_y    = false;      // one-shot Y fit
         bool                      drag_in_plot = false;  // mouse pressed inside the plot area
         float                     plot_rect[4] = {};     // plot area of the last frame (x0,y0,x1,y1)
+        std::array<std::optional<std::pair<double, double>>, 3> set_y;   // one-shot Y limits per axis (zoom rectangle)
+        std::array<std::pair<double, double>, 3> view_y{};               // Y limits of the last frame
+        std::vector<View>         undo;                  // views before each zoom rectangle (Ctrl+Z / Backspace)
     };
 
     struct PendingSeriesCtx {
@@ -150,12 +169,22 @@ private:
     void render_series_popup();
     void reset_view(GraphTab& tab);
     void fit_all(GraphTab& tab);
+    void undo_view(GraphTab& tab);
+    std::string export_svg(const GraphTab& tab, const std::filesystem::path& path) const;   // error text, empty = ok
 
     std::string                            title_;
     std::vector<GraphTab>                  graphs_;
     mutable std::mutex                     mutex_;
     std::chrono::system_clock::time_point  start_;
 
+    // "SVG" button: export the big graph as shown
+    FileBrowser                            svg_browser_;
+    bool                                   svg_request_ = false;
+    std::filesystem::path                  svg_dir_;     // folder of the last export
+    std::string                            svg_status_;
+    bool                                   svg_error_ = false;
+    std::chrono::steady_clock::time_point  svg_status_until_{};
+    PlotZoomRect                           zoom_rect_;   // right-drag zoom rectangle (like the Debug plots)
     std::optional<PendingSeriesCtx>        pending_series_ctx_;
     bool                                   open_series_ctx_ = false;
 

@@ -1,4 +1,7 @@
 #include "GraphWindow.hpp"
+#include "SvgPlot.hpp"
+#include "SvgViewer.hpp"
+#include "compat/platform.hpp"
 
 #include <algorithm>
 #include <array>
@@ -192,6 +195,47 @@ void GraphWindow::reset_view(GraphTab& tab)
     tab.x_range = tab.default_range;
 }
 
+void GraphWindow::undo_view(GraphTab& tab)
+{
+    if (tab.undo.empty()) return;
+    const View v = tab.undo.back();
+    tab.undo.pop_back();
+    tab.follow = v.follow;
+    tab.auto_y = v.auto_y;
+    if (v.follow) return;
+    tab.set_x = std::make_pair(v.x0, v.x1);
+    if (!v.auto_y)
+        for (int a = 0; a < 3; ++a) tab.set_y[static_cast<std::size_t>(a)] = v.y[static_cast<std::size_t>(a)];
+}
+
+std::string GraphWindow::export_svg(const GraphTab& tab, const std::filesystem::path& path) const
+{
+    SvgPanel panel;
+    panel.x0 = tab.view_x0;
+    panel.x1 = tab.view_x1;
+    panel.y  = tab.view_y;
+    for (const auto& s : tab.series) {
+        panel.has_y[static_cast<std::size_t>(std::clamp(s.y_axis, 0, 2))] = true;
+        SvgSeries out;
+        out.label = s.label;
+        out.color = s.color;
+        out.axis  = s.y_axis;
+        if (!s.data.empty()) {   // visible range + one sample on each side
+            size_t i0 = s.data.lower_bound(tab.view_x0), i1 = s.data.lower_bound(tab.view_x1);
+            if (i0 > 0) --i0;
+            if (i1 < s.data.size()) ++i1;
+            out.x.reserve(i1 - i0);
+            out.y.reserve(i1 - i0);
+            for (size_t i = i0; i < i1; ++i) {
+                out.x.push_back(s.data.x(i));
+                out.y.push_back(s.data.y(i));
+            }
+        }
+        panel.series.push_back(std::move(out));
+    }
+    return write_svg(path, svg_plot(tab.name, "Time (s)", {panel}));
+}
+
 void GraphWindow::fit_all(GraphTab& tab)
 {
     double lo = std::numeric_limits<double>::max();
@@ -332,7 +376,7 @@ void GraphWindow::render_toolbar(GraphTab& tab)
     if (ImGui::Button("Fit"))
         fit_all(tab);
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Show all recorded data");
+        ImGui::SetTooltip("Show all recorded data  [Space]");
 
     ImGui::SameLine();
     if (ImGui::Button("Default"))
@@ -348,16 +392,31 @@ void GraphWindow::render_toolbar(GraphTab& tab)
         ImGui::SetTooltip("Discard the recorded samples of this graph");
 
     ImGui::SameLine();
+    if (ImGui::Button("SVG"))
+        svg_request_ = true;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Export the graph as shown (visible time range and Y axes) as an SVG picture");
+
+    ImGui::SameLine();
     ImGui::TextDisabled("(?)");
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip(
             "Mouse wheel        zoom time window\n"
             "Left drag          pan (pauses)\n"
-            "Right drag         zoom to rectangle (pauses)\n"
+            "Right drag         zoom rectangle (narrow: Y only, flat: X only; pauses)\n"
+            "Ctrl+Z / Backspace undo the last zoom / Space\n"
+            "Space              zoom out to all recorded data\n"
+            "Middle click       plot menu\n"
             "Wheel on Y axis    zoom Y (switches Auto Y off)\n"
             "Double-click       default view\n"
             "Right-click legend change axis / remove signal\n"
             "Right-click tab    rename / delete graph");
+
+    if (!svg_status_.empty() && std::chrono::steady_clock::now() < svg_status_until_) {
+        ImGui::SameLine();
+        if (svg_error_) ImGui::TextColored(ImVec4(0.9f, 0.3f, 0.2f, 1.0f), "%s", svg_status_.c_str());
+        else            ImGui::TextDisabled("%s", svg_status_.c_str());
+    }
 
     size_t unresolved = 0;
     for (const auto& s : tab.series)
@@ -436,7 +495,10 @@ void GraphWindow::render_plot(size_t ti, GraphTab& tab, bool inputs)
         for (int a = 0; a < 3; ++a) {
             if (!has_y[a]) continue;
             const ImAxis axis = ImAxis_Y1 + a;
-            if (tab.auto_y || tab.fit_y) {
+            if (auto& sy = tab.set_y[static_cast<std::size_t>(a)]) {   // zoom rectangle / undo
+                ImPlot::SetupAxisLimits(axis, sy->first, sy->second, ImGuiCond_Always);
+                sy.reset();
+            } else if (tab.auto_y || tab.fit_y) {
                 double lo = y_lo[a], hi = y_hi[a];
                 if (lo > hi) continue;                 // no data on this axis
                 const double span = hi - lo;
@@ -470,6 +532,40 @@ void GraphWindow::render_plot(size_t ti, GraphTab& tab, bool inputs)
 
         if (ImPlot::IsPlotHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
             reset_view(tab);
+
+        // Right-drag zoom rectangle (like the Debug plots): narrow = Y only, flat = X only, else both; pauses
+        if (inputs)
+            if (const auto r = zoom_rect_.update(static_cast<int>(ti))) {
+                tab.undo.push_back(View{tab.follow, tab.auto_y, tab.view_x0, tab.view_x1, tab.view_y});
+                if (tab.undo.size() > 50) tab.undo.erase(tab.undo.begin());
+                tab.follow = false;
+                const ImPlotRect lim = ImPlot::GetPlotLimits(ImAxis_X1, ImAxis_Y1);
+                if (r->x) {
+                    const double xa = ImPlot::PixelsToPlot(r->a, ImAxis_X1, ImAxis_Y1).x;
+                    const double xb = ImPlot::PixelsToPlot(r->b, ImAxis_X1, ImAxis_Y1).x;
+                    tab.set_x = std::make_pair(std::min(xa, xb), std::max(xa, xb));
+                } else {
+                    tab.set_x = std::make_pair(lim.X.Min, lim.X.Max);
+                }
+                if (r->y) {
+                    tab.auto_y = false;
+                    for (int a = 0; a < 3; ++a) {
+                        if (!has_y[a]) continue;
+                        const double ya = ImPlot::PixelsToPlot(r->a, ImAxis_X1, ImAxis_Y1 + a).y;
+                        const double yb = ImPlot::PixelsToPlot(r->b, ImAxis_X1, ImAxis_Y1 + a).y;
+                        tab.set_y[static_cast<std::size_t>(a)] = std::make_pair(std::min(ya, yb), std::max(ya, yb));
+                    }
+                }
+            }
+        if (inputs && ImPlot::IsPlotHovered() && !io.WantTextInput &&
+            (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false)))
+            undo_view(tab);
+        // Space = zoom out to everything recorded (like Space in the Debug plots); stays paused
+        if (inputs && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && !io.WantTextInput &&
+            !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+            tab.undo.push_back(View{tab.follow, tab.auto_y, tab.view_x0, tab.view_x1, tab.view_y});
+            fit_all(tab);
+        }
 
         if (tab.follow && ImPlot::IsAxisHovered(ImAxis_X1) && io.MouseWheel != 0.0f)
             tab.x_range = std::clamp(tab.x_range * std::pow(0.85, static_cast<double>(io.MouseWheel)), 0.1, 7200.0);
@@ -530,6 +626,11 @@ void GraphWindow::render_plot(size_t ti, GraphTab& tab, bool inputs)
             ImGui::EndTooltip();
         }
 
+        for (int a = 0; a < 3; ++a)
+            if (has_y[a]) {
+                const ImPlotRect ly = ImPlot::GetPlotLimits(ImAxis_X1, ImAxis_Y1 + a);
+                tab.view_y[static_cast<std::size_t>(a)] = {ly.Y.Min, ly.Y.Max};
+            }
         const ImPlotRect lim = ImPlot::GetPlotLimits(ImAxis_X1, ImAxis_Y1);
         tab.view_x0  = lim.X.Min;
         tab.view_x1  = lim.X.Max;
@@ -648,19 +749,91 @@ void GraphWindow::render_tile(size_t ti, GraphTab& tab, ImVec2 size)
     if (tab.series.empty()) {
         ImGui::TextDisabled(pick_ ? "empty - click to add the signal" : "empty");
     } else {
-        // the signal names (with axis), as many as fit; the rest as "+N more"
+        // colours as ImPlot assigns them in the big view (in series order) until the big view has drawn them
+        for (size_t k = 0; k < tab.series.size(); ++k)
+            if (tab.series[k].color == 0)
+                tab.series[k].color = ImGui::ColorConvertFloat4ToU32(ImPlot::GetColormapColor(static_cast<int>(k)));
+
+        // the signal names with a colour swatch (and axis if there is more than one), at most half of the tile
+        ImDrawList* tdl  = ImGui::GetWindowDrawList();
         const float line = ImGui::GetTextLineHeightWithSpacing();
-        const int   fit  = std::max(1, static_cast<int>(ImGui::GetContentRegionAvail().y / line));
+        const float em   = ImGui::GetFontSize();
+        const int   fit  = std::max(1, static_cast<int>(ImGui::GetContentRegionAvail().y * 0.5f / line));
         const int   n    = static_cast<int>(tab.series.size());
-        const int   show = n > fit ? fit - 1 : n;
+        const int   show = n > fit ? std::max(fit - 1, 1) : n;
+        const bool  multi_axis = std::ranges::any_of(tab.series, [](const SignalSeries& sr) { return sr.y_axis > 0; });
         const char* axis[] = {"Y1", "Y2", "Y3"};
         for (int k = 0; k < show; ++k) {
-            const auto& sr = tab.series[static_cast<size_t>(k)];
-            ImGui::TextDisabled("%s", axis[std::clamp(sr.y_axis, 0, 2)]);
-            ImGui::SameLine();
+            const auto&  sr = tab.series[static_cast<size_t>(k)];
+            const ImVec2 c  = ImGui::GetCursorScreenPos();
+            const float  cy = c.y + ImGui::GetTextLineHeight() * 0.5f;
+            tdl->AddLine(ImVec2(c.x, cy), ImVec2(c.x + em * 0.9f, cy), sr.color, 3.0f);
+            ImGui::SetCursorScreenPos(ImVec2(c.x + em * 1.3f, c.y));
+            if (multi_axis) {
+                ImGui::TextDisabled("%s", axis[std::clamp(sr.y_axis, 0, 2)]);
+                ImGui::SameLine();
+            }
             ImGui::TextUnformatted(sr.label.c_str());
         }
         if (show < n) ImGui::TextDisabled("+%d more", n - show);
+
+        // preview: the current window of every signal (live: the newest x_range seconds, paused: the frozen view),
+        // each Y axis scaled to its own data, min/max per pixel column
+        const ImVec2 a  = ImGui::GetCursorScreenPos();
+        const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+        const ImVec2 b(wp.x + ws.x - ImGui::GetStyle().WindowPadding.x, wp.y + ws.y - ImGui::GetStyle().WindowPadding.y);
+        if (b.y - a.y > em * 2.0f && b.x - a.x > em * 3.0f) {
+            tdl->AddRectFilled(a, b, ImGui::GetColorU32(ImGuiCol_FrameBg, 0.55f), 4.0f);
+            double t_max = 0.0;
+            bool   any   = false;
+            for (const auto& sr : tab.series)
+                if (!sr.data.empty()) {
+                    const double t = sr.data.x(sr.data.size() - 1);
+                    t_max = any ? std::max(t_max, t) : t;
+                    any   = true;
+                }
+            const double x1 = tab.follow ? std::max(t_max, tab.x_range) : tab.view_x1;
+            const double x0 = tab.follow ? x1 - tab.x_range : tab.view_x0;
+            const float  pad = 4.0f;
+            const ImVec2 q0(a.x + pad, a.y + pad), q1(b.x - pad, b.y - pad);
+            const int    buckets = std::max(16, static_cast<int>(q1.x - q0.x));
+            std::array<double, 3> lo, hi;
+            lo.fill(std::numeric_limits<double>::max());
+            hi.fill(std::numeric_limits<double>::lowest());
+            std::vector<std::vector<double>> xs(tab.series.size()), ys(tab.series.size());
+            for (size_t k = 0; k < tab.series.size(); ++k) {
+                const auto& sr = tab.series[k];
+                const size_t ax = static_cast<size_t>(std::clamp(sr.y_axis, 0, 2));
+                decimate(sr.data, x0, x1, buckets, xs[k], ys[k], lo[ax], hi[ax]);
+            }
+            if (any && x1 > x0) {
+                tdl->PushClipRect(a, b, true);
+                std::vector<ImVec2> pts;
+                for (size_t k = 0; k < tab.series.size(); ++k) {
+                    const size_t ax = static_cast<size_t>(std::clamp(tab.series[k].y_axis, 0, 2));
+                    if (xs[k].size() < 2 || lo[ax] > hi[ax]) continue;
+                    double ylo = lo[ax], yhi = hi[ax];
+                    if (yhi - ylo < 1e-12) { ylo -= 1.0; yhi += 1.0; }
+                    pts.clear();
+                    for (size_t i = 0; i < xs[k].size(); ++i)
+                        pts.emplace_back(q0.x + static_cast<float>((xs[k][i] - x0) / (x1 - x0)) * (q1.x - q0.x),
+                                         q1.y - static_cast<float>((ys[k][i] - ylo) / (yhi - ylo)) * (q1.y - q0.y));
+                    tdl->AddPolyline(pts.data(), static_cast<int>(pts.size()), tab.series[k].color, 0, 1.6f);
+                }
+                tdl->PopClipRect();
+            } else {
+                const char*  msg = "no data yet";
+                const ImVec2 ts  = ImGui::CalcTextSize(msg);
+                tdl->AddText(ImVec2((a.x + b.x - ts.x) * 0.5f, (a.y + b.y - ts.y) * 0.5f), ImGui::GetColorU32(ImGuiCol_TextDisabled), msg);
+            }
+            // window / state at the bottom right
+            const std::string tag = tab.follow ? format_window(tab.x_range) : std::string("paused");
+            const ImVec2      ts  = ImGui::CalcTextSize(tag.c_str());
+            tdl->AddRectFilled(ImVec2(b.x - ts.x - 10.0f, b.y - ts.y - 5.0f), ImVec2(b.x - 2.0f, b.y - 1.0f),
+                               ImGui::GetColorU32(ImGuiCol_WindowBg, 0.85f), 3.0f);
+            tdl->AddText(ImVec2(b.x - ts.x - 6.0f, b.y - ts.y - 3.0f),
+                         tab.follow ? ImGui::GetColorU32(ImGuiCol_TextDisabled) : IM_COL32(205, 130, 30, 255), tag.c_str());
+        }
     }
 
     const bool hov = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
@@ -788,6 +961,8 @@ std::optional<std::pair<size_t, int>> GraphWindow::render_pick_popup()
 
 void GraphWindow::render()
 {
+    // right button = our zoom rectangle, ImPlot's box selection off (restored at the end for other plots)
+    const PlotZoomRect::Input plot_input;
     {
         std::lock_guard lock(mutex_);
         if (focus_) {
@@ -842,6 +1017,28 @@ void GraphWindow::render()
     }
 
     render_series_popup();
+
+    // SVG export of the big graph
+    if (svg_request_) {
+        svg_request_ = false;
+        if (open_graph_ && *open_graph_ < graphs_.size()) {
+            std::string file = graphs_[*open_graph_].name.empty() ? std::string("graph") : graphs_[*open_graph_].name;
+            std::ranges::replace_if(file, [](char c) { return std::string_view("\\/:*?\"<>| ").find(c) != std::string_view::npos; }, '_');
+            svg_browser_.open("Export graph as SVG", FileBrowser::Mode::Save, {".svg"},
+                              (svg_dir_.empty() ? platform::home_dir() : svg_dir_) / (file + ".svg"));
+        }
+    }
+    if (const auto chosen = svg_browser_.render(); chosen && open_graph_ && *open_graph_ < graphs_.size()) {
+        auto path = *chosen;
+        if (path.extension().empty()) path.replace_extension(".svg");
+        svg_dir_ = path.parent_path();   // next export starts there
+        const std::string err = export_svg(graphs_[*open_graph_], path);
+        svg_error_        = !err.empty();
+        svg_status_       = svg_error_ ? err : "saved " + path.filename().string();
+        if (!svg_error_) svg_viewer().open(path);
+        svg_status_until_ = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+    }
+
     if (const auto c = render_pick_popup(); c && pick_) {
         const SignalRef r = *pick_;
         pick_.reset();

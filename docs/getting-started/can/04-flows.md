@@ -18,7 +18,8 @@ compute signals (e.g. distance from speed), watch limits, generate test signals 
 5. The live values are shown at the ports while the flow runs. **Run** starts and stops it.
 
 The **Flows** tab shows all flows as tiles (up to four per row, depending on the window width): name, state
-(running / stopped / error) and the blocks of the flow; the **play / stop button** at the top right of a tile runs or
+(running / stopped / error) and a small picture of the diagram (blocks in their colours with their links,
+blue while the flow runs); the **play / stop button** at the top right of a tile runs or
 stops the flow. The last tile is a big **+** for a new flow. **Click a tile**
 to edit that flow: the editor replaces the tiles in the same tab; the **home button** at the top right of the
 editor brings the tiles back (so does **Delete**). Right-click a tile: **Open**, **Run / Stop**, **Duplicate**, **Delete**. **Run all** / **Stop all**
@@ -41,10 +42,12 @@ affect every flow. A new flow that is not applied yet keeps its own tile until y
 | **Lua: Position** | Ready-made: vx, vy, yaw rate -> X, Y, heading |
 
 Blocks run in the order of their connections. A loop reads the value of the previous step.
-To put a block into an existing connection, drag the unconnected block onto it and click **insert?** (as in
-the [channel editor](01-channels.md)).
-**Snap to connect:** drag a block so that one of its ports comes close to a matching port of another block
-(output to a free input): a blue line shows the connection. Release the mouse and the link is made.
+Both of the following work as in the [channel editor](01-channels.md): a blue preview while dragging, done when
+you release the mouse.
+**Insert into a connection:** drag an unconnected block onto a connection (it turns blue, "release to insert
+here") and release: the block is wired in between.
+**Docking (snap):** drag a block so that one of its ports comes close to a matching port of another block
+(output to a free input, "release to connect"): release and the link is made, the block lines up next to the other.
 **Copy / paste:** select blocks, **Ctrl+C**, then **Ctrl+V** pastes them at the mouse with the links between
 them (names get a number, e.g. `scope 2`). The clipboard stays when you open another flow.
 
