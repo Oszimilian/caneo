@@ -2,17 +2,23 @@
 
 [Getting started](../README.md) > CAN > Plots
 
-Live plots live in the **Graphs** window of **CAN > Live**. Every graph is a tab; a graph can show any
-number of signals on up to three Y axes.
+Live plots live in the **Graphs** window of **CAN > Live**. Its start page shows all graphs as tiles, four per
+row, each listing the signals it shows; the last tile is a big **+** for a new graph. **Click a tile** to show that graph
+big with all controls; the **home button** at the top right goes back to the tiles. A graph can show any number of
+signals on up to three Y axes.
 
 ![Graphs window with the demo graph "Driving"](../../images/live.png)
 
 ## Creating a graph
 
-* **From the trace:** right-click a signal > choose a graph and the axis **Y1 / Y2 / Y3**, or
-  **+ New Graph**. This is the quickest way.
-* **+** next to the graph tabs adds an empty graph. Right-click a tab: **Rename...**, **Clear data**,
-  **Delete graph**.
+* **From the trace:** press the small graph button in front of a signal. The Graphs window shows the tiles with
+  a blue bar: click a tile and choose the axis **Y1 / Y2 / Y3**, or click the big **+** to make a new tile graph
+  with the signal. **Cancel** or Esc ends it.
+* A signal that is already plotted gets a second, blue **>** button in the trace: it opens its graph big (if the
+  signal is in several graphs, you choose one).
+* Right-click a signal in the trace: the same choice as a menu (graph > axis, **+ New Graph**).
+* The big **+** tile alone adds an empty graph. Right-click a tile (or the name in the big view):
+  **Rename...**, **Clear data**, **Delete graph**.
 * Right-click a signal in the legend: **Clear data** or **Remove**.
 
 ## Controls

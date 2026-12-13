@@ -3,12 +3,14 @@
 //   caneo_xcp_test --selftest                      value encode / decode
 //   caneo_xcp_test --elf <file> [filter]           list the variables of an ELF
 //   caneo_xcp_test --a2l <file> [--elf <file>] [filter]   list the variables of an A2L (addresses from the ELF)
-//   caneo_xcp_test --iface vcan0 --tx 0x7F0 --rx 0x7F1 [--fd] [--nopad] (--elf <file> | --a2l <file>)
+//   caneo_xcp_test --iface vcan0 --tx 0x7F0 --rx 0x7F1 [--fd [--no-brs]] [--nopad] (--elf <file> | --a2l <file>)
 //                  [--read <var>]... [--write <var>=<value>]... [--poll <var>]... [--daq <var>:<event>]...
 //                  [--seconds N]
 //   caneo_xcp_test --iface vcan0 ... --flash <image.bin|.hex|.s19> [--flash-addr 0x0] [--flash-clear N] [--no-reset]
 //                  firmware update (PROGRAM_START / CLEAR / PROGRAM / RESET), e.g. against scripts/xcp_sim.py --pgm
 //   --grpc host:port: XCP through a caneo --grpc_server (e.g. the Pi), --iface = the channel on the server
+#include "setup/CanLink.hpp"
+#include "config/Config.hpp"
 #include "xcp/XcpGrpcTransport.hpp"
 #include "xcp/A2lReader.hpp"
 #include "xcp/ElfReader.hpp"
@@ -143,6 +145,42 @@ static int selftest()
     try { parse_firmware(":0400000001020304F3\n", "hex"); } catch (const std::exception&) { bad = true; }
     check(bad, "intel hex checksum error detected");
 
+    // ip -details -statistics of the Pi's PCAN-M.2 channel (peak_pciefd) -> CanLinkInfo, compare with a config
+    {
+        const auto l = parse_can_link(
+            "5: can2: <NOARP,UP,LOWER_UP,ECHO> mtu 72 qdisc pfifo_fast state UP mode DEFAULT group default qlen 10\n"
+            "    link/can  promiscuity 0 allmulti 0 minmtu 0 maxmtu 0 \n"
+            "    can <FD> state ERROR-ACTIVE (berr-counter tx 0 rx 3) restart-ms 100 \n"
+            "\t  bitrate 1000000 sample-point 0.850\n"
+            "\t  tq 12 prop-seg 33 phase-seg1 34 phase-seg2 12 sjw 6 brp 1\n"
+            "\t  peak_canfd: tseg1 1..256 tseg2 1..128 sjw 1..128 brp 1..1024 brp_inc 1\n"
+            "\t  dbitrate 1000000 dsample-point 0.800\n"
+            "\t  dtq 25 dprop-seg 15 dphase-seg1 16 dphase-seg2 8 dsjw 4 dbrp 2\n"
+            "\t  clock 80000000 \n"
+            "\t  re-started bus-errors arbit-lost error-warn error-pass bus-off\n"
+            "\t  2          0          0          1          1          2         numtxqueues 1\n");
+        check(l.name == "can2" && l.up && l.fd && !l.fd_non_iso, std::format("can link flags: {}", l));
+        check(l.bitrate == 1'000'000 && l.data_bitrate == 1'000'000 && l.clock == 80'000'000, std::format("can link rates: {}", l));
+        check(std::abs(l.sample_point - 0.85) < 1e-9 && std::abs(l.data_sample_point - 0.8) < 1e-9, std::format("can link sp: {}", l));
+        check(l.state == "ERROR-ACTIVE" && l.tx_errors == 0 && l.rx_errors == 3, std::format("can link state: {}", l));
+        check(l.restarts == 2 && l.bus_off == 2 && l.error_passive == 1, std::format("can link stats: {}", l));
+        InterfaceConfig ic;
+        ic.name = "can2"; ic.baudrate = 1'000'000; ic.fd = true; ic.data_baudrate = 1'000'000;
+        ic.sample_point = 0.85; ic.data_sample_point = 0.8;
+        check(can_link_matches(l, ic), "can link matches 1M/1M 85/80");
+        check(can_link_args(ic) == "type can bitrate 1000000 sample-point 0.85 dbitrate 1000000 dsample-point 0.8 fd on fd-non-iso off",
+              "can link args: " + can_link_args(ic));
+        ic.data_baudrate = 5'000'000;
+        check(!can_link_matches(l, ic), "can link differs in dbitrate");
+        ic.data_baudrate = 1'000'000; ic.data_sample_point = 0.75;
+        check(!can_link_matches(l, ic), "can link differs in dsample-point");
+        ic.data_sample_point = 0; ic.fd_non_iso = true;
+        check(!can_link_matches(l, ic), "can link differs in non-ISO");
+        const auto c = parse_can_link("3: can0: <NOARP,ECHO> mtu 16 qdisc noop state DOWN\n    link/can\n"
+                                      "    can state STOPPED restart-ms 0 \n\t  bitrate 500000 sample-point 0.875\n");
+        check(!c.up && !c.fd && c.state == "STOPPED" && c.bitrate == 500'000 && c.tx_errors == -1, std::format("can link classic: {}", c));
+    }
+
     std::puts(failures ? "selftest FAILED" : "selftest ok");
     return failures ? 1 : 0;
 }
@@ -184,6 +222,7 @@ int main(int argc, char* argv[])
         else if (a == "--tx") target.tx_id = static_cast<uint32_t>(std::stoul(next(), nullptr, 0));
         else if (a == "--rx") target.rx_id = static_cast<uint32_t>(std::stoul(next(), nullptr, 0));
         else if (a == "--fd") target.fd = true;
+        else if (a == "--no-brs") target.brs = false;
         else if (a == "--nopad") target.pad = false;
         else if (a == "--pad") target.pad = true;
         else if (a == "--read") reads.push_back(next());

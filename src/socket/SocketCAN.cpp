@@ -254,15 +254,15 @@ static std::size_t canfd_len(std::size_t n) {
     return 64;
 }
 
-void SocketCAN::send(uint64_t id, const std::vector<uint8_t>& data, bool fd) {
+void SocketCAN::send(uint64_t id, const std::vector<uint8_t>& data, bool fd, bool brs) {
     if ((fd || data.size() > CAN_MAX_DLEN) && fd_enabled_) {
         struct canfd_frame frame{};
         frame.can_id = static_cast<canid_t>(id & CAN_EFF_MASK);
-        if (frame.can_id > CAN_SFF_MASK)
+        if (frame.can_id > CAN_SFF_MASK || (id & CAN_EFF_FLAG))   // CAN_EFF_FLAG in id: 29-bit ID even if small
             frame.can_id |= CAN_EFF_FLAG;
         const std::size_t n = std::min(data.size(), std::size_t{CANFD_MAX_DLEN});
         frame.len   = static_cast<uint8_t>(canfd_len(n));
-        frame.flags = CANFD_BRS;
+        frame.flags = brs ? CANFD_BRS : 0;
         std::copy_n(data.begin(), n, frame.data);   // padding stays 0
         boost::asio::write(descriptor_, boost::asio::buffer(&frame, sizeof(frame)));
         return;
@@ -271,7 +271,7 @@ void SocketCAN::send(uint64_t id, const std::vector<uint8_t>& data, bool fd) {
     frame.can_id  = static_cast<canid_t>(id & CAN_EFF_MASK);
     // Received frames carry the ID without flags; anything above 11 bit must
     // be sent as an extended frame, or the kernel truncates it to 11 bit.
-    if (frame.can_id > CAN_SFF_MASK)
+    if (frame.can_id > CAN_SFF_MASK || (id & CAN_EFF_FLAG))
         frame.can_id |= CAN_EFF_FLAG;
     frame.can_dlc = static_cast<uint8_t>(std::min(data.size(), std::size_t{8}));
     std::copy_n(data.begin(), frame.can_dlc, frame.data);

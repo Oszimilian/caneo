@@ -38,10 +38,10 @@ void SocketVector::stop()
     channel_.reset();
 }
 
-void SocketVector::send(uint64_t id, const std::vector<uint8_t>& data, bool fd)
+void SocketVector::send(uint64_t id, const std::vector<uint8_t>& data, bool fd, bool brs)
 {
     if (!channel_) return;
-    const auto error = channel_->send(static_cast<uint32_t>(id), data, fd);
+    const auto error = channel_->send(static_cast<uint32_t>(id), data, fd, brs);
     if (!error.empty() && error != last_error_) std::println(stderr, "Send failed: {}", error);
     last_error_ = error;
 }

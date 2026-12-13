@@ -37,6 +37,13 @@ public:
         if (send_fn_) send_fn_(iface, id, data);
     }
 
+    // Raw frame (Send window without DBC): fd = CAN FD frame, brs = bit rate switch, bit 31 of id = 29-bit ID.
+    using RawSendFn = std::function<void(const std::string& iface, uint64_t id, const std::vector<uint8_t>& data, bool fd, bool brs)>;
+    void set_raw_send_fn(RawSendFn fn) { raw_send_fn_ = std::move(fn); }
+    void send_raw(const std::string& iface, uint64_t id, const std::vector<uint8_t>& data, bool fd, bool brs) const {
+        if (raw_send_fn_) raw_send_fn_(iface, id, data, fd, brs);
+    }
+
     void set_graph_window(GraphWindow* gw) { graph_window_ = gw; }
     GraphWindow* graph_window() const      { return graph_window_; }
 
@@ -49,8 +56,14 @@ public:
     // Restarts the running ETH pipeline with config().eth.pipeline (no-op while stopped); problems go to the status line.
     void apply_eth();
 
-    // True if interfaces/DBCs/baudrates/vcan differ from the running setup.
-    bool channels_changed() const { return !config_.same_channels(running_); }
+    // True if interfaces/DBCs/baudrates/vcan differ from the running setup (needs a restart). Bit timing of remote
+    // (gRPC) channels does not count: the server applies it at Start or via "Apply on server".
+    bool channels_changed() const { return !config_.same_channels(running_, true); }
+    // Remote channels (same name in the edited and the running setup) whose bit timing was edited.
+    std::vector<InterfaceConfig> remote_timing_changes() const;
+    // Takes the edited bit timing of these remote channels into the running setup (after the server applied it, or
+    // right before Start, which sends the running setup).
+    void adopt_remote_timing(const std::vector<InterfaceConfig>& changed);
 
     // The Debug view registers a function returning its current session (empty if
     // no log is loaded). save() and autosave store it in config().debug_history.
@@ -102,6 +115,7 @@ private:
     ModelCache&             models_;
     FlowEngine&             flows_;
     SendFn                  send_fn_;
+    RawSendFn               raw_send_fn_;
     GraphWindow*            graph_window_ = nullptr;
     GraphWindow*            eth_graph_window_ = nullptr;
     EthRuntime*             eth_runtime_ = nullptr;

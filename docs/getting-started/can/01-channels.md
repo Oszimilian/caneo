@@ -19,15 +19,39 @@ All channels are set up graphically in **Settings > Channels**. A channel is a s
    | Group | Blocks |
    |---|---|
    | Inputs | **Hardware SocketCAN** (Linux: USB / PCI adapters), **Virtual SocketCAN** (Linux `vcan`), **PCAN (PEAK)** and **Vector (XL)** (Windows), **gRPC SocketCAN** (channels of another caneo, see [Remote channels](08-remote.md)) |
-   | Processing | **Baudrate**, **Decode (DBC)**, **XCP master** |
+   | Processing | **Baudrate**, **Decode (DBC)**, **XCP master**, **Switch** |
    | Outputs | **Live view** (trace + graphs), **Log (MCAP)**, **Log (BLF)** |
 
 3. Adapter blocks have **one output per channel**. Tick the channels you want, e.g. `can0`, `pcan_usb1` or
    `vn1630_571234_ch1`.
 4. **Connect** by dragging from an output port (right) to an input port (left). Select a block or link and
    press **Del** to remove it.
+   **Snap:** drag a block so that one of its ports comes close to a matching port of another block (a blue
+   line shows the pair) and release - the link is made. Only links the rules below allow snap, and an input
+   that takes one source (Baudrate, Decode, XCP, Switch) must be free.
+   **Copy / paste:** select blocks and press **Ctrl+C**, then **Ctrl+V** pastes them at the mouse (links between
+   the copied blocks come along). Adapter / vcan blocks get the next free channels, XCP blocks a new name.
+   **Insert a block into a connection:** drag a block that is not connected yet onto a connection (the
+   connection turns blue) and drop it. The block shows a blue **insert?** button; click it and confirm, and the
+   block is wired in between (e.g. a Decode block between Baudrate and Live view). This works in every block
+   editor (channels, flows, ETH).
+   One output goes through **at most one Decode** block, and Live view / Log then hang behind the Decode block,
+   not next to it: connecting Baudrate -> Decode moves existing Baudrate -> Live view / Log links behind the
+   Decode block, and Baudrate -> Live view is refused while that output feeds a Decode block (a red hint above
+   the canvas). To use different DBCs, put a **Switch** in front of the Decode blocks.
 5. **Baudrate:** the bit rate in bit/s (e.g. `500000`). Tick **FD** for CAN FD and set the data bit rate
-   (e.g. `2000000`). On Linux, `virtual` makes the channel a `vcan`.
+   (e.g. `2000000`). **Sample point** / **data sample pt.** in % (0 = driver default; new blocks: 85 / 80) must
+   be close to the other nodes. **non-ISO CAN FD** only for old Bosch-FD nodes (default ISO). On Linux,
+   `virtual` makes the channel a `vcan`.
+   **Switch:** several inputs, several outputs (`-` / `+`), the radio buttons choose the active input and the
+   active output. Only the active input passes, and only to the active output. Examples:
+   ```
+   [ PCAN ] ---\
+   [ Vector ] --> [ Switch ] --> [ Baudrate ] --> [ Switch ] --> [ Decode a.dbc ] --> [ Live view ]
+   [ can0 ] ---/                                           \--> [ Decode b.dbc ] --> [ Live view ]
+   ```
+   Adapters on closed inputs are not opened - they may stay connected in the diagram even when they are
+   unplugged. Each input shows what is connected to it. Changing the switch is a channel change (restart banner).
 6. **Decode (DBC):** choose the DBC file with the folder button. Without Decode, the trace shows raw bytes.
 7. Connect **Decode -> Live view** to see the channel in the trace and graphs, and **Decode -> Log** to record it.
    A channel that is connected to nothing is ignored.

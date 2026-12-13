@@ -109,13 +109,17 @@ void SocketGrpc::stop() {
     if (reader_thread_.joinable()) reader_thread_.join();
 }
 
-void SocketGrpc::send(uint64_t id, const std::vector<uint8_t>& data) {
+void SocketGrpc::send(uint64_t id, const std::vector<uint8_t>& data, bool fd, bool brs) {
     if (!send_stub_) return;
     caneo::RawCanFrame frame;
     frame.set_interface(remote_);
     frame.set_can_id(static_cast<uint32_t>(id));
     frame.set_dlc(static_cast<uint32_t>(data.size()));
     frame.set_data(std::string(data.begin(), data.end()));
+    if (fd) {
+        frame.set_fd(true);
+        frame.set_brs(brs);
+    }
     caneo::SendResult result;
     grpc::ClientContext ctx;
     const grpc::Status status = send_stub_->Send(&ctx, frame, &result);

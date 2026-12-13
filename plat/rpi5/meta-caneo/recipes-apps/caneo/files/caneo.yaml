@@ -1,7 +1,8 @@
 # caneo on the Raspberry Pi 5 (PCAN-M.2, 4 channels)
 # The channels are configured at boot by systemd-networkd
 # (/etc/systemd/network/80-can*.network); the values here must match,
-# then caneo finds them up and does not touch them.
+# then caneo finds them up and does not touch them (it compares bit rates, FD mode
+# and the sample points given here with `ip -details`; a difference is reconfigured).
 virtual: false
 log_file_path: /home/can/logs
 interfaces:
@@ -12,6 +13,8 @@ interfaces:
   can2:
     baudrate: 1000000
     fd: true
-    data_baudrate: 5000000
+    data_baudrate: 1000000
+    sample_point: 0.85
+    data_sample_point: 0.8
   can3:
     baudrate: 1000000

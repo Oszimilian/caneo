@@ -1,6 +1,7 @@
 #include "CanStreamService.hpp"
 #include "logger/LogController.hpp"
 #include "setup/InterfaceSetup.hpp"
+#include "setup/CanLink.hpp"
 #include "pcan/PcanChannel.hpp"
 #include "vector/VectorChannel.hpp"
 #include "socket/LocalCan.hpp"
@@ -134,7 +135,7 @@ grpc::Status CanStreamService::Send(grpc::ServerContext*,
         const auto& raw = req->data();
         std::vector<uint8_t> data(raw.begin(), raw.end());
         if (req->fd() && fd_send_fn_)
-            fd_send_fn_(req->interface(), req->can_id(), data);
+            fd_send_fn_(req->interface(), req->can_id(), data, req->brs());
         else
             send_fn_(req->interface(), req->can_id(), data);
         result->set_ok(true);
@@ -201,9 +202,74 @@ grpc::Status CanStreamService::ListInterfaces(grpc::ServerContext*,
             state = std::ranges::contains(present, i.name, &vxl::ChannelInfo::name) ? "up" : "missing";
         } else if (std::ifstream f("/sys/class/net/" + i.name + "/operstate"); !(f >> state)) {
             state = "missing";
+        } else if (const auto link = read_can_link(i.name)) {
+            // the real setting of the controller wins over the config (systemd-networkd, ip by hand, ConfigureInterface)
+            info->set_bitrate(link->bitrate);
+            info->set_data_bitrate(link->fd ? link->data_bitrate : 0);
+            info->set_fd(link->fd);
+            info->set_link(link->summary());
+            info->set_sample_point(link->sample_point);
+            info->set_data_sample_point(link->data_sample_point);
+            info->set_fd_non_iso(link->fd_non_iso);
+            info->set_can_state(link->state);
+            info->set_tx_errors(link->tx_errors);
+            info->set_rx_errors(link->rx_errors);
+            info->set_clock(link->clock);
         }
         info->set_state(state);
     }
+    return grpc::Status::OK;
+}
+
+grpc::Status CanStreamService::ConfigureInterface(grpc::ServerContext*, const caneo::ConfigureRequest* req,
+                                                  caneo::ConfigureResult* result)
+{
+    InterfaceConfig want;
+    {
+        std::lock_guard lock(interfaces_mutex_);
+        const auto it = std::ranges::find(interfaces_, req->interface(), &InterfaceConfig::name);
+        if (it == interfaces_.end()) {
+            result->set_error(req->interface() + ": not a channel of this server");
+            return grpc::Status::OK;
+        }
+        if (uses_pcan(*it) || uses_vector(*it) || it->virtual_can) {
+            result->set_ok(true);   // PCAN / Vector: bit rate is set when the server opens them; vcan: none
+            result->set_error(req->interface() + ": bit timing is fixed by the server's configuration");
+            return grpc::Status::OK;
+        }
+        want = *it;
+    }
+    want.baudrate          = req->bitrate();
+    want.fd                = req->fd();
+    want.data_baudrate     = req->fd() ? req->data_bitrate() : 0;
+    want.sample_point      = req->sample_point();
+    want.data_sample_point = req->fd() ? req->data_sample_point() : 0.0;
+    want.fd_non_iso        = req->fd() && req->fd_non_iso();
+
+    std::vector<std::string> warnings;
+    const auto cmds = plan_link(want, &warnings);
+    std::string err;
+    for (const auto& w : warnings) err += (err.empty() ? "" : "; ") + w;
+    if (err.empty() && !cmds.empty()) {
+        std::println("gRPC: configure {} ({})", want.name, can_link_args(want));
+        err = run_direct(cmds);
+        if (err.empty()) {
+            bus::reset(want.name);
+            std::lock_guard lock(interfaces_mutex_);   // ListInterfaces / FD sends follow the new setting
+            if (auto it = std::ranges::find(interfaces_, want.name, &InterfaceConfig::name); it != interfaces_.end())
+                *it = want;
+        }
+    }
+    const auto link = read_can_link(want.name);
+    if (link) {
+        result->set_link(link->summary());
+        std::println("gRPC: {}", *link);
+    }
+    if (err.empty() && link && !can_link_matches(*link, want))
+        err = "the controller did not take the setting (now: " + link->summary() + ")";
+    result->set_ok(err.empty());
+    result->set_error(err);
+    result->set_changed(!cmds.empty());
     return grpc::Status::OK;
 }
 

@@ -8,6 +8,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <vector>
 
 class TraceWindow : public Window {
 public:
@@ -33,6 +34,9 @@ public:
 
 private:
     void render_bus_footer();   // bottom line: controller state, error count, last error
+    struct PendingSignal;
+    // small buttons in front of a signal: "+" = add to a graph, ">" = show its graph (when it has one)
+    void signal_buttons(const PendingSignal& sig, const std::vector<size_t>* graphs);
 
     DataFrameSet  set_;
     std::mutex    mutex_;
@@ -50,4 +54,7 @@ private:
     };
     std::optional<PendingSignal> ctx_signal_;
     bool                         open_ctx_popup_ = false;
+    // ">" with several graphs: which one?
+    std::vector<size_t>          show_choices_;
+    bool                         open_show_popup_ = false;
 };

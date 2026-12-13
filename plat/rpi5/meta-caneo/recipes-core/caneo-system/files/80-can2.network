@@ -1,9 +1,14 @@
-# PCAN-M.2 channel 3: CAN FD, 1 Mbit/s arbitration / 5 Mbit/s data (BRS)
+# PCAN-M.2 channel 3: ISO CAN FD, 1 Mbit/s arbitration @ 85 % / 1 Mbit/s data @ 80 %
+# (matches the AM263P4 ECU: nominal 85 %, data 81.25 %; the PCAN rounds 80 % exactly).
+# A Baudrate block in a client's caneo config can change this at Start (ConfigureInterface RPC).
 [Match]
 Name=can2
 
 [CAN]
 BitRate=1000000
-DataBitRate=5000000
+SamplePoint=85%
+DataBitRate=1000000
+DataSamplePoint=80%
 FDMode=yes
+FDNonISO=no
 RestartSec=100ms

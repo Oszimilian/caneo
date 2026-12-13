@@ -16,6 +16,7 @@
 
 class DebugView;
 class FlowEditorWindow;
+class FlowsWindow;
 class ModelWindow;
 class PipelineWindow;
 class DbcEditor;
@@ -105,8 +106,10 @@ private:
     AppState&                            state_;
     GraphWindow*                         graph_window_    = nullptr;
     SettingsWindow*                      settings_window_ = nullptr;
-    FlowEditorWindow*                    flow_window_     = nullptr;
-    Window*                              flows_list_      = nullptr;
+    FlowEditorWindow*                    flow_window_     = nullptr;   // shown inside the Flows window
+    std::unique_ptr<FlowEditorWindow>    flow_editor_;
+    FlowsWindow*                         flows_list_      = nullptr;
+    void render_flows();   // the Flows tab (docks next to Graphs the first time)
     std::unique_ptr<PipelineWindow>      pipeline_;   // lives in the Settings tab
     std::vector<std::unique_ptr<Window>> windows_;
     std::atomic<bool>                    stop_requested_{false};

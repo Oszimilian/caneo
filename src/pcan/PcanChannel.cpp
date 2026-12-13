@@ -386,11 +386,11 @@ void Channel::remove_listener(int id)
     impl_->listeners.erase(id);
 }
 
-std::string Channel::send(uint32_t id, const std::vector<uint8_t>& data, bool fd)
+std::string Channel::send(uint32_t id, const std::vector<uint8_t>& data, bool fd, bool brs)
 {
     Frame sent;
     sent.id = id & 0x1FFFFFFFu;
-    const uint8_t extended = sent.id > 0x7FF ? MSG_EXTENDED : 0;
+    const uint8_t extended = (id & 0x80000000u) || sent.id > 0x7FF ? MSG_EXTENDED : 0;   // bit 31 = 29-bit ID
     Status s;
     {
         std::lock_guard lock(impl_->io_mutex);
@@ -398,10 +398,11 @@ std::string Channel::send(uint32_t id, const std::vector<uint8_t>& data, bool fd
             MsgFd m{};
             m.id    = sent.id;
             m.type  = extended;
-            sent.fd = sent.brs = fd || data.size() > 8;
+            sent.fd  = fd || data.size() > 8;
+            sent.brs = sent.fd && brs;
             const std::size_t n = std::min<std::size_t>(data.size(), sent.fd ? 64 : 8);
             m.dlc = len_to_dlc(n);
-            if (sent.fd) m.type |= MSG_FD | MSG_BRS;
+            if (sent.fd) m.type |= MSG_FD | (brs ? MSG_BRS : 0);
             std::copy_n(data.begin(), n, m.data);   // padding stays 0
             sent.data.assign(m.data, m.data + FD_LENGTHS[m.dlc]);
             s = impl_->api.write_fd(impl_->handle, &m);
@@ -454,7 +455,7 @@ std::shared_ptr<Channel> Channel::open(const std::string& name, const Settings&)
 
 int         Channel::add_listener(Listener) { return 0; }
 void        Channel::remove_listener(int) {}
-std::string Channel::send(uint32_t, const std::vector<uint8_t>&, bool) { return "PCAN: Windows only"; }
+std::string Channel::send(uint32_t, const std::vector<uint8_t>&, bool, bool) { return "PCAN: Windows only"; }
 std::string Channel::reset() { return "PCAN: Windows only"; }
 
 #endif

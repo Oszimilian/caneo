@@ -34,6 +34,7 @@ constexpr TypeInfo TYPES[] = {
     { "baudrate",          "Baudrate",           IM_COL32( 40,  90, 160, 255) },
     { "decode",            "Decode (DBC)",       IM_COL32(120,  60, 150, 255) },
     { "xcp",               "XCP master",         IM_COL32(170,  50,  70, 255) },
+    { "switch",            "Switch",             IM_COL32( 60, 110, 120, 255) },
     { "live",              "Live view",          IM_COL32( 40, 130,  60, 255) },
     { "log",               "Log",                IM_COL32( 90,  90,  95, 255) },
 };
@@ -124,6 +125,45 @@ void PipelineWindow::remove_node(int id)
     std::erase_if(p.links, [id](const PipelineLinkSpec& l) { return l.from_node == id || l.to_node == id; });
 }
 
+// Edited bit timing of remote (gRPC) channels: no restart, the server applies it - at Start, or now with
+// "Apply on server" (ConfigureInterface on a worker thread; the open subscriptions keep running).
+void PipelineWindow::render_remote_timing()
+{
+    if (remote_apply_.valid() && remote_apply_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto [changed, lines, errors] = remote_apply_.get();
+        std::erase_if(changed, [&](const InterfaceConfig& c) {   // failed ones stay "changed"
+            return std::ranges::any_of(errors, [&](const std::string& e) { return e.starts_with(c.name + " "); });
+        });
+        state_.adopt_remote_timing(changed);
+        std::string msg;
+        for (const auto& l : lines) msg += (msg.empty() ? "Remote: " : "; ") + l;
+        for (const auto& e : errors) msg += (msg.empty() ? "" : "\n") + e;
+        state_.set_status(msg.empty() ? "Remote: nothing to configure" : msg, !errors.empty());
+    }
+    const auto changes = state_.remote_timing_changes();
+    if (changes.empty()) return;
+    std::string names;
+    for (const auto& c : changes) names += (names.empty() ? "" : ", ") + c.name;
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.8f, 0.5f, 0.0f, 1.0f));
+    ImGui::Text("Bit timing of remote channel(s) %s changed - Start applies it on the server, or:", names.c_str());
+    ImGui::PopStyleColor();
+    ImGui::SameLine();
+    const bool busy = remote_apply_.valid();
+    ImGui::BeginDisabled(busy);
+    if (ImGui::Button(busy ? "Applying...##remote_apply" : "Apply on server##remote_apply")) {
+        remote_apply_ = std::async(std::launch::async, [changes] {
+            RemoteApply r;
+            r.changed = changes;
+            r.lines   = configure_remote_channels(changes, r.errors);
+            return r;
+        });
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Sends the bit timing to the caneo gRPC server now (ConfigureInterface); the server takes the\n"
+                          "channel down and up with the new setting, open channels keep running");
+}
+
 // Replaces the channel (= output port) list; links of removed ports go away, the others keep their port.
 void PipelineWindow::set_channels(PipelineNodeSpec& n, std::vector<std::string> channels)
 {
@@ -137,11 +177,20 @@ void PipelineWindow::add_node(const std::string& type, float x, float y)
 {
     auto& p = state_.config().pipeline;
     for (const auto& o : p.nodes) next_id_ = std::max(next_id_, o.id + 1);
-    PipelineNodeSpec n;
+    PipelineNodeSpec n = new_node(type);
     n.id = next_id_++;
-    n.type = type;
     n.x = x;
     n.y = y;
+    p.nodes.push_back(std::move(n));
+    positions_dirty_ = true;   // place the new block at (x, y) in the next frame
+}
+
+// A new block of `type` with its defaults (free channels / device, sample points ...); no id, no position.
+PipelineNodeSpec PipelineWindow::new_node(const std::string& type)
+{
+    auto& p = state_.config().pipeline;
+    PipelineNodeSpec n;
+    n.type = type;
 
     auto used = [&](const std::string& name) {
         return std::ranges::any_of(p.nodes, [&](const auto& o) { return std::ranges::contains(o.channels, name); });
@@ -171,14 +220,19 @@ void PipelineWindow::add_node(const std::string& type, float x, float y)
             if (!used(c.name) && !c.name.starts_with("vector_virtual")) n.channels.push_back(c.name);
     } else if (type == "grpc_socketcan") {
         // address: default of PipelineNodeSpec; the channels come from the server (query_remote, all selected)
+    } else if (type == "baudrate") {
+        n.sample_point      = 0.85;   // like the ECUs in use (AM263P4 M_CAN: 85 % / 80 %)
+        n.data_sample_point = 0.80;
     } else if (type == "log") {
         n.format = "mcap";
+    } else if (type == "switch") {
+        n.switch_inputs  = 2;   // typical: two adapters -> one Baudrate block (outputs: 2 for two DBCs)
+        n.switch_outputs = 1;
     } else if (type == "xcp") {
         const int count = static_cast<int>(std::ranges::count(p.nodes, std::string("xcp"), &PipelineNodeSpec::type));
         n.name = count == 0 ? "ECU" : std::format("ECU {}", count + 1);
     }
-    p.nodes.push_back(std::move(n));
-    positions_dirty_ = true;   // place the new block at (x, y) in the next frame
+    return n;
 }
 
 // Blocks grouped by role: inputs (devices), processing, outputs.
@@ -205,6 +259,7 @@ void PipelineWindow::render_block_menu()
     item("baudrate");
     item("decode");
     item("xcp");
+    item("switch");
     ImGui::Separator();
     ImGui::TextDisabled("Outputs");
     item("live");
@@ -380,7 +435,62 @@ void PipelineWindow::render_grpc_node(PipelineNodeSpec& n)
         }
         ImGui::SameLine();
         ImGui::TextDisabled("%s", info.c_str());
+        if (!r.link.empty() && ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s on the server:\n%s", r.name.c_str(), r.link.c_str());
     }
+}
+
+// What feeds input `port` of node `id`: the channel name of a device, else the block's label.
+std::string PipelineWindow::source_label(int id, int port)
+{
+    const auto& p = state_.config().pipeline;
+    const auto l = std::ranges::find_if(p.links, [&](const auto& o) { return o.to_node == id && o.to_port == port; });
+    if (l == p.links.end()) return {};
+    const auto* src = find(l->from_node);
+    if (!src) return {};
+    if (pipeline_is_device(*src) && l->from_port >= 0 && l->from_port < static_cast<int>(src->channels.size()))
+        return (src->type == "grpc_socketcan" ? src->prefix : std::string{}) + src->channels[static_cast<std::size_t>(l->from_port)];
+    if (src->type == "decode" && !src->dbc.empty())
+        return std::filesystem::path(src->dbc).filename().string();
+    return block_type_info(src->type).label;
+}
+
+// Switch: N inputs (radio = active one, label = what is connected), +/- for the port counts; the outputs are
+// drawn with the other output ports in render_node.
+void PipelineWindow::render_switch_node(PipelineNodeSpec& n)
+{
+    const float em = ImGui::GetFontSize();
+    auto& links = state_.config().pipeline.links;
+    for (int p = 0; p < n.switch_inputs; ++p) {
+        ins_.begin_in(attr_id(n.id, false, p));
+        ImGui::RadioButton(std::format("##si{}", p).c_str(), &n.switch_in, p);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Active input: only this source passes (the others are not opened)");
+        ImGui::SameLine();
+        const std::string src = source_label(n.id, p);
+        const std::string text = std::format("in {}{}", p + 1, src.empty() ? "" : ": " + src);
+        if (n.switch_in == p) ImGui::TextColored(COL_OK, "%s", text.c_str());
+        else ImGui::TextDisabled("%s", text.c_str());
+        ins_.end_in();
+    }
+    const auto counter = [&](const char* label, int& count, int& active, bool inputs) {
+        ImGui::TextDisabled("%s", label);
+        ImGui::SameLine(em * 4.5f);
+        ImGui::PushID(label);
+        if (ImGui::SmallButton("-") && count > 1) {
+            --count;
+            active = std::min(active, count - 1);
+            std::erase_if(links, [&](const auto& l) {
+                return inputs ? l.to_node == n.id && l.to_port >= count : l.from_node == n.id && l.from_port >= count;
+            });
+        }
+        ImGui::SameLine();
+        ImGui::Text("%d", count);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("+") && count < 8) ++count;
+        ImGui::PopID();
+    };
+    counter("inputs", n.switch_inputs, n.switch_in, true);
+    counter("outputs", n.switch_outputs, n.switch_out, false);
 }
 
 void PipelineWindow::render_node(PipelineNodeSpec& n)
@@ -392,12 +502,13 @@ void PipelineWindow::render_node(PipelineNodeSpec& n)
     ImNodes::PushColorStyle(ImNodesCol_TitleBar, ti.color);
     ImNodes::PushColorStyle(ImNodesCol_TitleBarHovered, ti.color + IM_COL32(25, 25, 25, 0));
     ImNodes::PushColorStyle(ImNodesCol_TitleBarSelected, ti.color + IM_COL32(25, 25, 25, 0));
-    ImNodes::BeginNode(n.id);
+    ins_.begin_node(n.id);
     ImGui::PushID(n.id);
 
     ImNodes::BeginNodeTitleBar();
     ImGui::TextUnformatted(n.type == "log" ? (n.format == "blf" ? "Log (BLF)" : "Log (MCAP)") : ti.label);
     ImNodes::EndNodeTitleBar();
+    ins_.node_button(n.id);
 
     if (is_hw) {
         const auto cur = std::ranges::find(devices_, n.device, &CanDevice::id);
@@ -450,9 +561,9 @@ void PipelineWindow::render_node(PipelineNodeSpec& n)
     }
 
     if (n.type == "baudrate") {
-        ImNodes::BeginInputAttribute(attr_id(n.id, false, 0));
+        ins_.begin_in(attr_id(n.id, false, 0));
         ImGui::TextUnformatted("in");
-        ImNodes::EndInputAttribute();
+        ins_.end_in();
 
         const char* preview = n.virtual_can ? "virtual" : "custom";
         if (!n.virtual_can)
@@ -503,10 +614,29 @@ void PipelineWindow::render_node(PipelineNodeSpec& n)
                 ImGui::InputScalar("data bit/s", ImGuiDataType_U32, &n.data_baudrate);
             }
         }
+        if (!n.virtual_can) {
+            // sample points in %, 0 = driver default (CiA: 87.5 % up to 500k, 80 % at 800k, 75 % above)
+            const auto sp_field = [&](const char* label, double& v, const char* tip) {
+                float pct = static_cast<float>(v * 100.0);
+                ImGui::SetNextItemWidth(em * 5);
+                if (ImGui::InputFloat(label, &pct, 0.0f, 0.0f, pct > 0 ? "%.1f %%" : "default"))
+                    v = pct <= 0.0f ? 0.0 : std::clamp(static_cast<double>(pct), 50.0, 95.0) / 100.0;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+            };
+            sp_field("sample point", n.sample_point,
+                     "Nominal sample point in % (0 = driver default).\nMust be close to the other nodes, e.g. 85 for an ECU with 85 %.");
+            if (n.fd) {
+                sp_field("data sample pt.", n.data_sample_point, "Sample point of the CAN FD data phase in % (0 = driver default)");
+                ImGui::Checkbox("non-ISO CAN FD", &n.fd_non_iso);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Bosch CAN FD before ISO 11898-1:2015 (other CRC). Only if the other nodes need it;\n"
+                                      "off = ISO CAN FD (normal).");
+            }
+        }
     } else if (n.type == "decode") {
-        ImNodes::BeginInputAttribute(attr_id(n.id, false, 0));
+        ins_.begin_in(attr_id(n.id, false, 0));
         ImGui::TextUnformatted("in");
-        ImNodes::EndInputAttribute();
+        ins_.end_in();
 
         ImGui::SetNextItemWidth(em * 13);
         ImGui::InputTextWithHint("##dbc", "DBC file", &n.dbc);
@@ -522,9 +652,9 @@ void PipelineWindow::render_node(PipelineNodeSpec& n)
         else
             ImGui::TextColored(COL_OK, "%s", expand_path(n.dbc).filename().string().c_str());
     } else if (n.type == "xcp") {
-        ImNodes::BeginInputAttribute(attr_id(n.id, false, 0));
+        ins_.begin_in(attr_id(n.id, false, 0));
         ImGui::TextUnformatted("channel");
-        ImNodes::EndInputAttribute();
+        ins_.end_in();
 
         ImGui::SetNextItemWidth(em * 10);
         ImGui::InputTextWithHint("name", "ECU", &n.name);
@@ -553,22 +683,30 @@ void PipelineWindow::render_node(PipelineNodeSpec& n)
             ImGui::SetTooltip("Pad every frame to 8 bytes (CAN FD: at least 8, then the next valid length).\n"
                               "Only for ECUs that require it (MAX_DLC_REQUIRED). XCPlite rejects a padded CONNECT\n"
                               "while XCP_ENABLE_PROTOCOL_LAYER_ETH is defined - leave it off there.");
+        ImGui::Checkbox("BRS (CAN FD)", &n.xcp_brs);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("CAN FD frames with bit rate switch: the data phase runs at the data bit rate.\n"
+                              "Off: FD frames (up to 64 bytes) entirely at the nominal bit rate - for buses where the\n"
+                              "fast data phase does not work. No effect on classic CAN channels.");
         const auto& targets = state_.config().xcp_targets;
         const auto it = std::ranges::find_if(targets, [&](const auto& t) {
             return n.name.empty() ? t.name.starts_with("XCP ") : t.name == n.name;
         });
         if (it != targets.end())
-            ImGui::TextColored(COL_OK, "%s%s", it->interface.c_str(), it->fd ? ", CAN FD" : ", classic CAN");
+            ImGui::TextColored(COL_OK, "%s%s", it->interface.c_str(),
+                               it->fd ? (it->brs ? ", CAN FD + BRS" : ", CAN FD, no BRS") : !it->grpc.empty() ? ", FD from the server" : ", classic CAN");
         else
             ImGui::TextDisabled("connect a channel (after Baudrate)");
+    } else if (n.type == "switch") {
+        render_switch_node(n);
     } else if (n.type == "live") {
-        ImNodes::BeginInputAttribute(attr_id(n.id, false, 0));
+        ins_.begin_in(attr_id(n.id, false, 0));
         ImGui::TextUnformatted("trace / graphs");
-        ImNodes::EndInputAttribute();
+        ins_.end_in();
     } else if (n.type == "log") {
-        ImNodes::BeginInputAttribute(attr_id(n.id, false, 0));
+        ins_.begin_in(attr_id(n.id, false, 0));
         ImGui::TextUnformatted("frames");
-        ImNodes::EndInputAttribute();
+        ins_.end_in();
         ImGui::SetNextItemWidth(em * 7);
         if (ImGui::BeginCombo("##fmt", n.format == "blf" ? "BLF" : "MCAP")) {
             if (ImGui::Selectable("MCAP", n.format != "blf")) n.format = "mcap";
@@ -581,7 +719,7 @@ void PipelineWindow::render_node(PipelineNodeSpec& n)
 
     const int outs = pipeline_out_ports(n);
     for (int p = 0; p < outs; ++p) {
-        ImNodes::BeginOutputAttribute(attr_id(n.id, true, p));
+        ins_.begin_out(attr_id(n.id, true, p));
         if (n.type == "grpc_socketcan") {
             const auto& ch = n.channels[static_cast<std::size_t>(p)];
             ImGui::Text("%s%s", n.prefix.c_str(), ch.c_str());
@@ -591,17 +729,26 @@ void PipelineWindow::render_node(PipelineNodeSpec& n)
                 ImGui::SameLine();
                 ImGui::TextColored(COL_ERROR, "not on server");
             }
-            ImNodes::EndOutputAttribute();
+            ins_.end_out();
             continue;
         }
         if (n.type == "pcan" || n.type == "vector") {
             ImGui::TextUnformatted(n.channels[static_cast<std::size_t>(p)].c_str());
-            ImNodes::EndOutputAttribute();
+            ins_.end_out();
+            continue;
+        }
+        if (n.type == "switch") {
+            ImGui::RadioButton(std::format("##so{}", p).c_str(), &n.switch_out, p);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Active output: the data goes only here");
+            ImGui::SameLine();
+            if (n.switch_out == p) ImGui::TextColored(COL_OK, "out %d", p + 1);
+            else ImGui::TextDisabled("out %d", p + 1);
+            ins_.end_out();
             continue;
         }
         if (!is_hw && !is_virtual) {   // baudrate / decode: one plain output
             ImGui::TextUnformatted("out");
-            ImNodes::EndOutputAttribute();
+            ins_.end_out();
             continue;
         }
         auto& name = n.channels[static_cast<std::size_t>(p)];
@@ -613,7 +760,7 @@ void PipelineWindow::render_node(PipelineNodeSpec& n)
         } else {
             ImGui::Text("ch %d: %s", p, name.c_str());
         }
-        ImNodes::EndOutputAttribute();
+        ins_.end_out();
     }
 
     ImGui::PopID();
@@ -692,7 +839,13 @@ void PipelineWindow::render_contents()
             synced_ = false;
         }
     }
+    render_remote_timing();
 
+    if (!link_error_.empty()) {
+        ImGui::TextColored(COL_ERROR, "%s", link_error_.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("x##linkerr")) link_error_.clear();
+    }
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     zoom_.toolbar(ImVec2(avail.x * 0.5f, avail.y * 0.5f));
     ImGui::SameLine();
@@ -700,6 +853,7 @@ void PipelineWindow::render_contents()
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const ImVec2 canvas = ImGui::GetContentRegionAvail();
     zoom_.begin();
+    ins_.begin_frame();
     ImNodes::BeginNodeEditor();
     zoom_.inside();
     for (auto& n : p.nodes) {
@@ -709,7 +863,10 @@ void PipelineWindow::render_contents()
     positions_dirty_ = false;
     for (std::size_t i = 0; i < p.links.size(); ++i) {
         const auto& l = p.links[i];
+        const bool hl = ins_.highlighted(i);   // a block is dragged over this link
+        if (hl) ImNodes::PushColorStyle(ImNodesCol_Link, IM_COL32(40, 150, 220, 255));
         ImNodes::Link(static_cast<int>(i), attr_id(l.from_node, true, l.from_port), attr_id(l.to_node, false, l.to_port));
+        if (hl) ImNodes::PopColorStyle();
     }
 
     const bool hovered = ImNodes::IsEditorHovered();
@@ -735,19 +892,139 @@ void PipelineWindow::render_contents()
     }
     if (zoom_.changed) positions_dirty_ = true;
 
-    // new link: output -> input. Baudrate / decode inputs take one source, live / log any number.
+    // link rules. Baudrate / Decode / XCP / Switch inputs take one source, Live / Log any number. Decoding is per
+    // channel: Live / Log next to a Decode block would be a second, identical path - they belong behind it.
+    const auto is_sink   = [](const std::string& t) { return t == "live" || t == "log"; };
+    const auto is_decode = [](const std::string& t) { return t == "decode"; };
+    const auto single_in = [](const std::string& t) { return t == "baudrate" || t == "decode" || t == "xcp" || t == "switch"; };
+    const auto fed = [&](const PipelineLinkSpec& l, auto pred) {   // what this output already feeds
+        return std::ranges::any_of(p.links, [&](const auto& o) {
+            if (o.from_node != l.from_node || o.from_port != l.from_port || o == l) return false;
+            const auto* t = find(o.to_node);
+            return t && pred(t->type);
+        });
+    };
+    const auto link_problem = [&](const PipelineLinkSpec& l) -> std::string {
+        const auto* target = find(l.to_node);
+        if (!target) return "unknown block";
+        if (is_decode(target->type) && fed(l, is_decode))
+            return "This output already goes through a Decode block - one DBC per channel (use a Switch to choose between DBCs)";
+        if (is_sink(target->type) && fed(l, is_decode))
+            return std::format("This output goes through a Decode block - connect {} after the Decode block",
+                               block_type_info(target->type).label);
+        return {};
+    };
+    const auto add_link = [&](const PipelineLinkSpec& l) {
+        const auto* target = find(l.to_node);
+        if (!target) return;
+        if (single_in(target->type))
+            std::erase_if(p.links, [&](const auto& o) { return o.to_node == l.to_node && o.to_port == l.to_port; });
+        std::erase_if(p.links, [&](const auto& o) { return o == l; });
+        if (is_decode(target->type)) {   // Live / Log that hung directly on this output move behind the new Decode block
+            std::vector<PipelineLinkSpec> moved;
+            std::erase_if(p.links, [&](const auto& o) {
+                if (o.from_node != l.from_node || o.from_port != l.from_port) return false;
+                const auto* t = find(o.to_node);
+                if (!t || !is_sink(t->type)) return false;
+                moved.push_back({target->id, 0, o.to_node, o.to_port});
+                return true;
+            });
+            for (const auto& m : moved)
+                if (!std::ranges::contains(p.links, m)) p.links.push_back(m);
+        }
+        p.links.push_back(l);
+    };
+    // snap: only links that are allowed, new, and do not replace the source of a one-source input
+    const auto snap_ok = [&](int out_attr, int in_attr) {
+        const PipelineLinkSpec l{attr_node(out_attr), attr_port(out_attr), attr_node(in_attr), attr_port(in_attr)};
+        const auto* target = find(l.to_node);
+        if (!target || std::ranges::contains(p.links, l) || !link_problem(l).empty()) return false;
+        return !single_in(target->type) ||
+               std::ranges::none_of(p.links, [&](const auto& o) { return o.to_node == l.to_node && o.to_port == l.to_port; });
+    };
+
+    const auto can_insert = [&](int id, std::size_t) {
+        const auto* n = find(id);
+        return n && pipeline_in_ports(*n) > 0 && pipeline_out_ports(*n) > 0 && !pipeline_is_device(*n) &&
+               !ImNodesInsert::has_links(p.links, id);
+    };
+    const auto name_of = [&](int id) {
+        const auto* n = find(id);
+        return n ? std::string(block_type_info(n->type).label) : std::string("?");
+    };
+    {   // drop a block onto a link -> offer to insert it there
+        std::vector<ImNodesInsert::Link> il;
+        for (const auto& l : p.links)
+            il.push_back({l.from_node, attr_id(l.from_node, true, l.from_port), l.to_node, attr_id(l.to_node, false, l.to_port)});
+        // drag a block's free pin near a matching pin of another block -> offer to connect them
+        const ImNodesInsert::Snap snap{snap_ok};
+        ins_.update(il, can_insert, &snap);
+    }
+    if (const auto made = ins_.take_snap()) {   // released next to a matching pin
+        const PipelineLinkSpec l{attr_node(made->first), attr_port(made->first), attr_node(made->second), attr_port(made->second)};
+        if (snap_ok(made->first, made->second)) add_link(l);
+    }
+    if (const auto done = ins_.popup(name_of)) {
+        const auto src = p.links[done->second];   // A -> B before the insert
+        ImNodesInsert::insert_into(p.links, done->second, done->first);
+        const auto* n = find(done->first);
+        if (n && n->type == "decode")   // other Live / Log links of A move behind the Decode block too
+            for (auto& o : p.links) {
+                const auto* t = find(o.to_node);
+                if (o.from_node == src.from_node && o.from_port == src.from_port && t && (t->type == "live" || t->type == "log")) {
+                    o.from_node = n->id;
+                    o.from_port = 0;
+                }
+            }
+        std::vector<PipelineLinkSpec> unique;   // drop duplicates created by moving
+        for (const auto& o : p.links)
+            if (!std::ranges::contains(unique, o)) unique.push_back(o);
+        p.links = std::move(unique);
+    }
+
+    // new link (drawn or snapped): output -> input
     int a = 0, b = 0;
     if (ImNodes::IsLinkCreated(&a, &b)) {
         if (!attr_is_out(a)) std::swap(a, b);
         if (attr_is_out(a) && !attr_is_out(b) && attr_node(a) != attr_node(b)) {
-            PipelineLinkSpec l{attr_node(a), attr_port(a), attr_node(b), attr_port(b)};
-            const auto* target = find(l.to_node);
-            const bool single = target && (target->type == "baudrate" || target->type == "decode" || target->type == "xcp");
-            if (single)
-                std::erase_if(p.links, [&](const auto& o) { return o.to_node == l.to_node && o.to_port == l.to_port; });
-            std::erase_if(p.links, [&](const auto& o) { return o == l; });
-            p.links.push_back(l);
+            const PipelineLinkSpec l{attr_node(a), attr_port(a), attr_node(b), attr_port(b)};
+            link_error_ = link_problem(l);
+            if (link_error_.empty()) add_link(l);
         }
+    }
+
+    // Ctrl+C / Ctrl+V: copy the selected blocks (with the links between them), paste at the mouse
+    clip_.select_pasted(p.nodes);
+    if (clip_.want_copy()) clip_.copy_selected(p.nodes, p.links);
+    if (clip_.want_paste()) {
+        std::optional<ImVec2> at;
+        if (hovered) {
+            const ImVec2 pan = ImNodes::EditorContextGetPanning();
+            const ImVec2 mp  = ImGui::GetMousePos();
+            at = ImVec2((mp.x - origin.x - pan.x) / zoom_.zoom, (mp.y - origin.y - pan.y) / zoom_.zoom);
+        }
+        clip_.paste(p.nodes, p.links, next_id_, at,
+            [&](PipelineNodeSpec& n, const PipelineNodeSpec& o) {
+                if (o.type == "grpc_socketcan") {
+                    n.channels.clear();   // same server, channels chosen again (a channel belongs to one block)
+                } else if (pipeline_is_device(o)) {   // adapters / vcan: the next free ones, like a new block
+                    PipelineNodeSpec fresh = new_node(o.type);
+                    fresh.id = n.id;
+                    fresh.x  = n.x;
+                    fresh.y  = n.y;
+                    n        = std::move(fresh);
+                }
+                if (n.type == "xcp")
+                    n.name = decltype(clip_)::unique_name(n.name, [&](const std::string& c) {
+                        return std::ranges::contains(p.nodes, c, &PipelineNodeSpec::name);
+                    });
+            },
+            [&](const PipelineLinkSpec& l) {
+                const auto* from = find(l.from_node);
+                const auto* to   = find(l.to_node);
+                return from && to && l.from_port < pipeline_out_ports(*from) && l.to_port < pipeline_in_ports(*to);
+            });
+        positions_dirty_ = true;
     }
 
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && hovered &&

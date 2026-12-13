@@ -31,10 +31,14 @@ public:
 
     friend std::ostream& operator<<(std::ostream& os, const XcpGrpcTransport& t);
 
+    // the server's view of its channel (ListInterfaces, asked again: state and error counters change)
+    std::string link_report() const override;
+
 private:
     void read_loop();
 
     std::string                             address_, remote_;
+    std::string                             link_;   // the server's link summary at connect
     std::shared_ptr<grpc::Channel>          channel_;
     std::unique_ptr<caneo::CanStream::Stub> stub_;
     std::unique_ptr<grpc::ClientContext>    stream_ctx_;

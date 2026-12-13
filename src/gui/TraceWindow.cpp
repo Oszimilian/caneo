@@ -1,5 +1,7 @@
 #include "TraceWindow.hpp"
 
+#include <array>
+
 #include "compat/platform.hpp"
 #include "socket/BusStatus.hpp"
 
@@ -121,6 +123,51 @@ void TraceWindow::render()
     ImGui::End();
 }
 
+void TraceWindow::signal_buttons(const PendingSignal& sig, const std::vector<size_t>* graphs)
+{
+    const float  h   = ImGui::GetTextLineHeight();
+    const ImVec2 btn(h * 1.15f, h);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2, 0));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    // "+": small chart icon with a plus -> Graph window in pick mode
+    if (ImGui::Button("##graph", btn))
+        graph_window_->request_add({set_.interface(), sig.msg_id, sig.msg_name, sig.signal_name, sig.y_min, sig.y_max});
+    {
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        const ImU32  c = ImGui::GetColorU32(ImGuiCol_Text);
+        const float  w = b.x - a.x, hh = b.y - a.y;
+        dl->AddPolyline(std::array{ImVec2(a.x + w * 0.12f, a.y + hh * 0.80f), ImVec2(a.x + w * 0.38f, a.y + hh * 0.45f),
+                                   ImVec2(a.x + w * 0.58f, a.y + hh * 0.65f), ImVec2(a.x + w * 0.88f, a.y + hh * 0.22f)}
+                            .data(),
+                        4, c, 0, 1.5f);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Plot %s: choose a graph (or + for a new one)", sig.signal_name.c_str());
+
+    // ">": jump to the graph that shows it
+    if (graphs && !graphs->empty()) {
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.45f, 0.70f, 0.85f));
+        if (ImGui::Button("##show", btn)) {
+            if (graphs->size() == 1) {
+                graph_window_->show_graph(graphs->front());
+            } else {
+                show_choices_    = *graphs;
+                open_show_popup_ = true;
+            }
+        }
+        ImGui::PopStyleColor();
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        const float  w = b.x - a.x, hh = b.y - a.y;
+        dl->AddTriangleFilled(ImVec2(a.x + w * 0.32f, a.y + hh * 0.2f), ImVec2(a.x + w * 0.32f, a.y + hh * 0.8f),
+                              ImVec2(a.x + w * 0.78f, a.y + hh * 0.5f), IM_COL32(255, 255, 255, 230));
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(graphs->size() == 1 ? "Show the graph" : "Show a graph (in %zu graphs)", graphs->size());
+    }
+    ImGui::PopStyleVar(2);
+}
+
 void TraceWindow::render_content()
 {
     // Search bar
@@ -148,6 +195,13 @@ void TraceWindow::render_content()
         ImGui::TableSetupColumn("\xce\x94 (ms)", ImGuiTableColumnFlags_WidthFixed, 80.f); // Δ
         ImGui::TableSetupColumn("Signals / Raw", ImGuiTableColumnFlags_WidthStretch, 3.f);
         ImGui::TableHeadersRow();
+
+        // which signals are in which graph (before the trace lock: the graph window has its own mutex)
+        const auto members = graph_window_->membership();
+        const auto graphs_of = [&](const std::string& msg, const std::string& sig) -> const std::vector<size_t>* {
+            const auto it = members.find(GraphWindow::key(set_.interface(), msg, sig));
+            return it == members.end() ? nullptr : &it->second;
+        };
 
         std::lock_guard lock(mutex_);
         for (const auto& [id, frame] : set_.frames()) {
@@ -185,6 +239,12 @@ void TraceWindow::render_content()
                 const auto& sigs = frame.decoded();
                 const auto& s0   = sigs[0];
                 const auto  lbl0 = std::format("{}: {:.2f} {}##{}_0", s0.name, s0.value, s0.unit, id);
+                ImGui::PushID(static_cast<int>(id));
+                ImGui::PushID(0);
+                signal_buttons({id, frame.msg_name(), s0.name, s0.min_val, s0.max_val}, graphs_of(frame.msg_name(), s0.name));
+                ImGui::PopID();
+                ImGui::PopID();
+                ImGui::SameLine();
                 ImGui::Selectable(lbl0.c_str(), false, ImGuiSelectableFlags_AllowOverlap);
                 if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
                     ctx_signal_     = { id, frame.msg_name(), s0.name, s0.min_val, s0.max_val };
@@ -198,6 +258,12 @@ void TraceWindow::render_content()
                     ImGui::Indent(12.f);
                     const auto& s   = sigs[i];
                     const auto  lbl = std::format("{}: {:.2f} {}##{}_{}", s.name, s.value, s.unit, id, i);
+                    ImGui::PushID(static_cast<int>(id));
+                    ImGui::PushID(static_cast<int>(i));
+                    signal_buttons({id, frame.msg_name(), s.name, s.min_val, s.max_val}, graphs_of(frame.msg_name(), s.name));
+                    ImGui::PopID();
+                    ImGui::PopID();
+                    ImGui::SameLine();
                     ImGui::Selectable(lbl.c_str(), false, ImGuiSelectableFlags_AllowOverlap);
                     if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
                         ctx_signal_     = { id, frame.msg_name(), s.name, s.min_val, s.max_val };
@@ -211,6 +277,19 @@ void TraceWindow::render_content()
         ImGui::EndTable();
     }
     if (footer_h > 0.0f) render_bus_footer();
+
+    if (open_show_popup_) {
+        ImGui::OpenPopup("##show_graph");
+        open_show_popup_ = false;
+    }
+    if (ImGui::BeginPopup("##show_graph")) {
+        ImGui::TextDisabled("Show graph");
+        ImGui::Separator();
+        const auto names = graph_window_->graph_names();
+        for (const size_t g : show_choices_)
+            if (g < names.size() && ImGui::MenuItem(std::format("{}##g{}", names[g], g).c_str())) graph_window_->show_graph(g);
+        ImGui::EndPopup();
+    }
 
     if (open_ctx_popup_) {
         ImGui::OpenPopup("##sig_ctx");

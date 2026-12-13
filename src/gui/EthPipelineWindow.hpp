@@ -1,6 +1,8 @@
 #pragma once
 
 #include "FileBrowser.hpp"
+#include "ImNodesClipboard.hpp"
+#include "ImNodesInsert.hpp"
 #include "ImNodesPan.hpp"
 #include "config/Config.hpp"
 #include "eth/EthRuntime.hpp"
@@ -47,6 +49,8 @@ private:
     ImNodesEditorContext* editor_ = nullptr;
     std::string           theme_;
     ImNodesZoom           zoom_;
+    ImNodesInsert         ins_;   // drop a block onto a link
+    ImNodesClipboard<PipelineNodeSpec, PipelineLinkSpec> clip_;   // Ctrl+C / Ctrl+V
     std::string           last_path_;
     bool                  synced_ = false;
     bool                  positions_dirty_ = true;

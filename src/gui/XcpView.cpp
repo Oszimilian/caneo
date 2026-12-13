@@ -1,5 +1,6 @@
 #include "XcpView.hpp"
 #include "xcp/XcpGrpcTransport.hpp"
+#include "socket/BusStatus.hpp"
 
 #include "AppState.hpp"
 #include "compat/platform.hpp"
@@ -383,12 +384,80 @@ void XcpView::render_menu_items()
     }
 }
 
+// Logs state changes and new error frames of the target's channel (the controller's view: error passive /
+// bus off on our side usually means the ECU and caneo disagree about the bit timing).
+void XcpView::poll_bus()
+{
+    const auto* t = target();
+    const std::string iface = t ? t->interface : std::string{};
+    if (iface != bus_iface_) {
+        bus_iface_ = iface;
+        const auto st = iface.empty() ? std::nullopt : bus::get(iface);
+        bus_state_      = st ? static_cast<int>(st->state) : -1;   // the state found when switching is not news
+        bus_errors_     = st ? st->error_frames : 0;
+        bus_last_error_ = st ? st->last_error : std::string{};
+        return;
+    }
+    if (iface.empty()) return;
+    const auto st = bus::get(iface);
+    if (!st) return;
+    const auto now = [] {
+        const std::tm tm = platform::local_time(std::time(nullptr));
+        char buf[16];
+        std::strftime(buf, sizeof(buf), "%H:%M:%S", &tm);
+        return std::string(buf);
+    };
+    const auto counters = [&] {
+        return st->tx_errors >= 0 ? std::format(" (TEC {}, REC {})", st->tx_errors, st->rx_errors) : std::string{};
+    };
+    if (static_cast<int>(st->state) != bus_state_) {
+        bus_state_ = static_cast<int>(st->state);
+        log_.push_back(std::format("{}  bus {}: {}{}", now(), iface, bus::state_text(st->state), counters()));
+    }
+    if (st->error_frames < bus_errors_) bus_errors_ = 0;   // cleared / reset
+    if (st->error_frames > bus_errors_) {
+        const uint64_t n = st->error_frames - bus_errors_;
+        bus_errors_ = st->error_frames;
+        log_.push_back(std::format("{}  bus {}: {} error frame{}{}{}", now(), iface, n, n == 1 ? "" : "s",
+                                   st->last_error.empty() ? "" : ", last: " + st->last_error, counters()));
+    }
+}
+
+void XcpView::render_bus_status()
+{
+    const auto* t = target();
+    if (!t) return;
+    const auto st = bus::get(t->interface);
+    if (!st || !st->any()) {
+        ImGui::TextDisabled("| bus: %s", st ? bus::state_text(st->state) : "no status (channels not started)");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Controller state of %s. Press Start in the menu bar to receive it\n"
+                              "(remote channels: the gRPC server's error frames and error counters).", t->interface.c_str());
+        return;
+    }
+    const ImVec4 col = st->problem() ? COL_ERROR : COL_WARN;
+    std::string text = std::format("| bus: {}", bus::state_text(st->state));
+    if (st->tx_errors >= 0) text += std::format(", TEC {} REC {}", st->tx_errors, st->rx_errors);
+    if (st->error_frames) text += std::format(", {} errors", st->error_frames);
+    ImGui::TextColored(st->state == bus::State::active && !st->error_frames ? COL_OK : col, "%s", text.c_str());
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s\nLast error: %s\nError passive / bus off right after CONNECT: the bit timing (data bit rate,\n"
+                          "sample points, BRS) does not match the ECU. Reset HW in the menu bar restarts the controller.",
+                          std::format("{}", *st).c_str(), st->last_error.empty() ? "-" : st->last_error.c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear##bus")) {
+        bus::clear_errors(t->interface);
+        bus_errors_ = 0;
+    }
+}
+
 void XcpView::render()
 {
     if (!applied_ || config_path_ != state_.path()) apply_config();
     poll_elf();
     if (master_)
         for (auto& m : master_->take_messages()) log_.push_back(std::move(m));
+    poll_bus();
     while (log_.size() > 300) log_.pop_front();
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -459,8 +528,8 @@ void XcpView::render_toolbar()
         }
         if (t && ImGui::IsItemHovered())
             ImGui::SetTooltip("%s, %s\nmaster -> slave 0x%X, slave -> master 0x%X\naddress extension %d, timeout %d ms",
-                              t->interface.c_str(), t->fd ? "CAN FD" : "classic CAN", t->tx_id, t->rx_id, t->addr_ext,
-                              t->timeout_ms);
+                              t->interface.c_str(), t->fd ? (t->brs ? "CAN FD with BRS" : "CAN FD without BRS") : "classic CAN",
+                              t->tx_id, t->rx_id, t->addr_ext, t->timeout_ms);
         ImGui::SameLine();
         const auto st = master_ ? master_->state() : XcpMaster::State::Disconnected;
         const bool active = st == XcpMaster::State::Connected || st == XcpMaster::State::Connecting ||
@@ -484,6 +553,8 @@ void XcpView::render_toolbar()
             ImGui::TextDisabled("| %.0f samples/s%s%s", master_->rate_hz(), master_->daq_running() ? ", DAQ running" : "",
                                 info.id.empty() ? "" : (", " + info.id).c_str());
         }
+        ImGui::SameLine();
+        render_bus_status();
     }
 
     ImGui::SameLine(0, em * 2);

@@ -24,9 +24,13 @@ In **Settings > Channels**, add the block **XCP master** and connect it to the c
 | addr_ext | Address extension (usually 0) |
 | timeout_ms | Response timeout; after a timeout caneo sends SYNCH and retries |
 | pad | Pad frames to 8 bytes (some ECUs need that) |
+| BRS (CAN FD) | Bit rate switch: the data phase runs at the data bit rate (default on). Off = FD frames of up to 64 bytes entirely at the nominal bit rate |
 
 CAN FD comes from the Baudrate block. XCP works on SocketCAN, PCAN, Vector and gRPC channels. Changes to
-the XCP fields need no restart.
+the XCP fields need no restart. The toolbar shows the controller state of the channel (error active / passive,
+bus off, error counters, error frames - for gRPC channels those of the server, after **Start**); changes are
+written to the log, and every connect logs what the controller really runs (`ip -details`: bit rates,
+sample points, ISO / non-ISO FD, state).
 
 ## 2. Load the variables
 
@@ -77,20 +81,34 @@ CONNECT -> PROGRAM_START -> SET_MTA(start) -> PROGRAM_CLEAR(size) -> SET_MTA(sta
    starts the new firmware; caneo ends disconnected.
 
 **CAN FD for flashing.** The XCP block has no FD switch of its own: it follows the **Baudrate** block of its
-channel. Tick **CAN FD** there and set the data bit rate (e.g. 1 Mbit/s + 5 Mbit/s); the XCP block then shows
-"CAN FD" under the channel name. caneo sends every XCP frame as CAN FD with BRS, and a PROGRAM carries
-MAX_CTO_PGM - 2 = 62 data bytes instead of 6. On Linux the interface must be in FD mode (MTU 72): **Start**
-sets it up (`ip link set canX type can bitrate B dbitrate D fd on`); if the interface is brought up outside
-caneo, e.g. by `caneo-can-up.sh` for the service, configure the same there (`CAN_DBITRATE`, see the script
-header and `/etc/default/caneo-can`). A classic-only interface makes the XCP connect fail with
-"is not in CAN FD mode (MTU 16)".
+channel. Tick **CAN FD** there and set the data bit rate; the XCP block then shows "CAN FD + BRS" (or "no
+BRS") under the channel name. A PROGRAM then carries MAX_CTO_PGM - 2 = 62 data bytes instead of 6.
+
+The bit timing must match the ECU **exactly**: nominal and data bit rate, both sample points, ISO CAN FD.
+Example TI AM263P4 (M_CAN, 80 MHz): nominal 1 Mbit/s @ 85 %, data 1 Mbit/s @ 81.25 % -> Baudrate block
+1 Mbit/s, sample point 85, CAN FD, data 1 Mbit/s, data sample point 80 (the PCAN rounds to 80 %), non-ISO off.
+A wrong data bit rate only shows up with BRS: frames without BRS (and classic ones) still work, frames with BRS
+end in stuff / form errors, error passive and bus off on both sides. Switching **BRS** off in the XCP block is a
+quick check (and a workaround when the fast data phase does not work).
+
+**Start** applies the Baudrate block: `ip link set canX type can bitrate B sample-point S dbitrate D
+dsample-point DS fd on fd-non-iso off` (down -> set -> up), only when `ip -details` shows a difference (bit rates,
+FD mode, ISO / non-ISO, the sample points that are set). **gRPC channels too**: a Baudrate block behind a
+gRPC SocketCAN block makes the server reconfigure its interface (ConfigureInterface; the Pi service may, it has
+CAP_NET_ADMIN). Without a Baudrate block the server keeps its own setting (Pi: systemd-networkd,
+`/etc/systemd/network/80-canN.network`). If the interface is brought up outside caneo, e.g. by
+`caneo-can-up.sh`, configure the same there (`CAN_DBITRATE`, see the script header). A classic-only interface
+makes the XCP connect fail with "is not in CAN FD mode (MTU 16)". `caneo_xcp_test --grpc host:50051 --iface can2
+--tx 0x7E0 --rx 0x7E1 --fd [--no-brs] --elf x.elf` tests the connect from the command line.
 
 **When it hangs.** The log (below the plots) shows every step: the channel and frame type, the PROGRAM_START
 response (MAX_CTO_PGM, ...), the erase time, the PROGRAM frame size. A command without response is reported
 with the packet (length, offset, bytes) and whether the CAN controller confirmed the transmission:
 * "WAS sent on the bus and ACKed" - the frame is on the bus; the slave did not answer (look at the slave).
 * "NOT sent ... wait in the TX queue" - no node ACKs the frame, or the adapter is error passive / bus off:
-  `ip -details -statistics link show can0`, `candump -td -x can0,7E0:7FF,7E1:7FF`.
+  `ip -details -statistics link show can0`, `candump -td -x can0,7E0:7FF,7E1:7FF` (`B` = frame with BRS).
+* A failed CONNECT reports the channel's real setting ("channel: can2 on raspberrypi5: ISO CAN FD, 1 Mbit/s @
+  85.0 %, data 5 Mbit/s @ 75.0 %, ... ERROR-PASSIVE (TEC 128, ...)") - compare it with the ECU.
 
 Seed & key is not supported: an ECU that answers `ERR_ACCESS_LOCKED` must unlock PGM without it.
 The image path and start address are saved under `xcp:` (`firmware`, `firmware_address`).

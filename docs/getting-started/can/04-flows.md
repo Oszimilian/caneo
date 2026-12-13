@@ -9,16 +9,20 @@ compute signals (e.g. distance from speed), watch limits, generate test signals 
 
 ## Creating a flow
 
-1. In the **Flows** window (bottom left in Live) press **+ New** (or *Flows > New flow*). The flow opens in
-   the **Flow Editor**.
+1. Open the **Flows** tab (right in Live, next to **Graphs**) and click the big **+** (or *Flows > New flow*).
+   The editor of the new flow replaces the tiles.
 2. **Right-click on the canvas** and add blocks. They are placed at the mouse position.
 3. Connect output ports (right) to input ports (left). **Del** removes the selection.
 4. Set **step ms** (the cycle time, e.g. `10`) and press **Apply**. **Apply** (re)starts the flow with your
    changes; until then you are editing a copy.
 5. The live values are shown at the ports while the flow runs. **Run** starts and stops it.
 
-In the **Flows** window: checkbox = run / stop, **x** = delete, right-click on the name = Open / Duplicate /
-Delete. **Run all** / **Stop all** affect every flow.
+The **Flows** tab shows all flows as tiles (up to four per row, depending on the window width): name, state
+(running / stopped / error) and the blocks of the flow; the **play / stop button** at the top right of a tile runs or
+stops the flow. The last tile is a big **+** for a new flow. **Click a tile**
+to edit that flow: the editor replaces the tiles in the same tab; the **home button** at the top right of the
+editor brings the tiles back (so does **Delete**). Right-click a tile: **Open**, **Run / Stop**, **Duplicate**, **Delete**. **Run all** / **Stop all**
+affect every flow. A new flow that is not applied yet keeps its own tile until you apply it.
 
 ## Blocks
 
@@ -37,6 +41,12 @@ Delete. **Run all** / **Stop all** affect every flow.
 | **Lua: Position** | Ready-made: vx, vy, yaw rate -> X, Y, heading |
 
 Blocks run in the order of their connections. A loop reads the value of the previous step.
+To put a block into an existing connection, drag the unconnected block onto it and click **insert?** (as in
+the [channel editor](01-channels.md)).
+**Snap to connect:** drag a block so that one of its ports comes close to a matching port of another block
+(output to a free input): a blue line shows the connection. Release the mouse and the link is made.
+**Copy / paste:** select blocks, **Ctrl+C**, then **Ctrl+V** pastes them at the mouse with the links between
+them (names get a number, e.g. `scope 2`). The clipboard stays when you open another flow.
 
 ## Lua blocks
 

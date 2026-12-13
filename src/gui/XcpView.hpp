@@ -157,6 +157,13 @@ private:
 
     std::deque<std::string> log_;
     bool                    show_log_ = true;
+    // bus status of the target's channel (bus:: registry: local error frames / the gRPC server's bus events)
+    void        poll_bus();
+    void        render_bus_status();
+    std::string bus_iface_;           // channel the values below belong to
+    int         bus_state_  = -1;     // last logged bus::State
+    uint64_t    bus_errors_ = 0;      // error_frames already logged
+    std::string bus_last_error_;
 
     enum class Browse { None, Elf, A2l };
     FileBrowser browser_;

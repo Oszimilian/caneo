@@ -20,7 +20,7 @@ caneo --grpc_client=192.168.10.75:50051      # on the PC
 | Network         | `eth0` static `192.168.10.75/24`, no gateway (systemd-networkd) |
 | Login           | user `can`, password `can` (SSH, sudo)                          |
 | can0, can1, can3| CAN 1 Mbit/s                                                    |
-| can2            | CAN FD 1 Mbit/s / 5 Mbit/s data                                 |
+| can2            | ISO CAN FD 1 Mbit/s @ 85 % / 1 Mbit/s data @ 80 % (ECU timing)  |
 | caneo           | `caneo.service`: `caneo --headless --grpc_server --grpc_port=50051 --config /etc/caneo/caneo.yaml` |
 
 ## Build
@@ -74,7 +74,7 @@ edit the `.network` file **and** `/etc/caneo/caneo.yaml`, then
 
 ```bash
 lspci -nn | grep -i 001c          # PEAK (vendor 0x001c)
-ip -details link show can2        # bitrate 1000000, dbitrate 5000000, mtu 72
+ip -details link show can2        # bitrate 1000000 sample-point 0.850, dbitrate 1000000 dsample-point 0.800, <FD>, mtu 72
 systemctl status caneo
 journalctl -u caneo -f
 candump any

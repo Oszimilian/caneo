@@ -9,6 +9,7 @@
 #include "modes/run_playback.hpp"
 #include "modes/run_tui.hpp"
 #include "setup/InterfaceSetup.hpp"
+#include "grpc/RemoteInterfaces.hpp"
 
 #include <cerrno>
 #include <cstdlib>
@@ -137,6 +138,10 @@ int main(int argc, char* argv[]) {
             std::println(stderr, "Error setting up interfaces: {}", e.what());
             return 1;
         }
+        // remote channels with a Baudrate block: the server applies the bit timing
+        std::vector<std::string> errors;
+        for (const auto& line : configure_remote_channels(app.config.interfaces, errors)) std::println("  {}", line);
+        for (const auto& e : errors) std::println(stderr, "Warning: remote channel setup: {}", e);
     }
 
     bool restart = false;

@@ -1,4 +1,5 @@
 #include "InterfaceSetup.hpp"
+#include "CanLink.hpp"
 #include "compat/print.hpp"
 
 #include <algorithm>
@@ -68,33 +69,71 @@ std::vector<std::string> plan_setup(const Config& cfg, std::vector<std::string>*
                 per_iface.push_back(std::format("ip link set up {}", iface.name));
             continue;
         }
-        if (!interface_exists(iface.name)) {
-            warn(std::format("interface {} not found", iface.name));
-            continue;
-        }
-        // An interface that is up is left alone, unless it should run CAN FD and does not (or the other way round).
-        const bool up = interface_is_up(iface.name);
-        if (up && interface_is_fd(iface.name) == iface.fd)
-            continue;
-        if (up) {
-            if (iface.baudrate == 0) {
-                warn(std::format("{} is up {} CAN FD; set a baudrate to reconfigure it", iface.name,
-                                 iface.fd ? "without" : "with"));
-                continue;
-            }
-            per_iface.push_back(std::format("ip link set down {}", iface.name));
-        }
-        if (iface.baudrate > 0 && iface.fd)
-            per_iface.push_back(std::format("ip link set {} type can bitrate {} dbitrate {} fd on", iface.name,
-                                            iface.baudrate, iface.data_baudrate > 0 ? iface.data_baudrate : 2'000'000));
-        else if (iface.baudrate > 0)
-            per_iface.push_back(std::format("ip link set {} type can bitrate {} fd off", iface.name, iface.baudrate));
-        per_iface.push_back(std::format("ip link set up {}", iface.name));
+        const auto cmds = plan_link(iface, warnings);
+        per_iface.insert(per_iface.end(), cmds.begin(), cmds.end());
     }
     if (need_vcan_module && !per_iface.empty())
         cmds.push_back("modprobe vcan");
     cmds.insert(cmds.end(), per_iface.begin(), per_iface.end());
     return cmds;
+}
+
+// CAP_NET_ADMIN in the effective set (bit 12 of CapEff): ip may configure links without sudo (e.g. the Pi service,
+// AmbientCapabilities=CAP_NET_ADMIN - ambient capabilities are passed on to sh and ip).
+static bool has_net_admin() {
+    std::ifstream f("/proc/self/status");
+    for (std::string line; std::getline(f, line);)
+        if (line.starts_with("CapEff:")) {
+            try {
+                return (std::stoull(line.substr(7), nullptr, 16) >> 12) & 1;
+            } catch (const std::exception&) {
+                return false;
+            }
+        }
+    return false;
+}
+
+std::vector<std::string> plan_link(const InterfaceConfig& iface, std::vector<std::string>* warnings)
+{
+    const auto warn = [&](std::string w) { if (warnings) warnings->push_back(std::move(w)); };
+    if (!safe_name(iface.name)) {
+        warn(std::format("invalid interface name '{}'", iface.name));
+        return {};
+    }
+    if (!interface_exists(iface.name)) {
+        warn(std::format("interface {} not found", iface.name));
+        return {};
+    }
+    std::vector<std::string> cmds;
+    const bool up   = interface_is_up(iface.name);
+    const auto link = read_can_link(iface.name);
+    // ip -details readable: compare the whole bit timing; else (no CAN link info) only the FD mode via the MTU
+    const bool matches = link ? can_link_matches(*link, iface) : interface_is_fd(iface.name) == iface.fd;
+    if (matches) {
+        if (!up) cmds.push_back(std::format("ip link set up {}", iface.name));
+        return cmds;
+    }
+    if (iface.baudrate == 0) {
+        if (up) {
+            warn(std::format("{} is up {} CAN FD; set a baudrate to reconfigure it", iface.name, iface.fd ? "without" : "with"));
+            return {};
+        }
+        cmds.push_back(std::format("ip link set up {}", iface.name));
+        return cmds;
+    }
+    if (up) cmds.push_back(std::format("ip link set down {}", iface.name));
+    cmds.push_back(std::format("ip link set {} {}", iface.name, can_link_args(iface)));
+    cmds.push_back(std::format("ip link set up {}", iface.name));
+    return cmds;
+}
+
+std::string run_direct(const std::vector<std::string>& commands)
+{
+    for (const auto& c : commands) {
+        std::println("  $ {}", c);
+        if (std::system((c + " 2>&1").c_str()) != 0) return std::format("Command failed: {}", c);
+    }
+    return {};
 }
 
 std::string run_privileged(const std::vector<std::string>& commands, bool graphical) {
@@ -104,7 +143,9 @@ std::string run_privileged(const std::vector<std::string>& commands, bool graphi
     for (const auto& c : commands) script += (script.empty() ? "" : " && ") + c;
 
     std::string prefix;
-    if (geteuid() != 0) {
+    // modprobe needs CAP_SYS_MODULE: then still sudo / pkexec
+    const bool direct = has_net_admin() && std::ranges::none_of(commands, [](const auto& c) { return c.starts_with("modprobe"); });
+    if (geteuid() != 0 && !direct) {
         const bool has_pkexec = std::system("command -v pkexec >/dev/null 2>&1") == 0;
         prefix = graphical && has_pkexec ? "pkexec " : "sudo ";
     }

@@ -199,6 +199,9 @@ struct InterfaceConfig {
     uint32_t                baudrate = 0;  // 0 if not set
     bool                    fd = false;            // CAN FD (bitrate + dbitrate, vcan: mtu 72)
     uint32_t                data_baudrate = 0;     // CAN FD data phase bit/s (0 = not set)
+    double                  sample_point = 0.0;       // nominal sample point (0.85 = 85 %), 0 = driver default (CiA)
+    double                  data_sample_point = 0.0;  // CAN FD data phase sample point, 0 = driver default
+    bool                    fd_non_iso = false;       // non-ISO (Bosch) CAN FD; default ISO CAN FD
     bool                    virtual_can = false;   // create as vcan device (in addition to Config::virtual_can)
     bool                    live = true;           // frames go to the live view (trace windows)
     bool                    log  = true;           // frames are logged
@@ -209,6 +212,19 @@ struct InterfaceConfig {
     std::vector<ActionSpec> actions;
 
     bool        is_remote() const { return !grpc.empty(); }
+    // Same bit timing (baudrate, FD, data baudrate, sample points, non-ISO).
+    bool        same_timing(const InterfaceConfig& o) const {
+        return baudrate == o.baudrate && fd == o.fd && data_baudrate == o.data_baudrate && sample_point == o.sample_point &&
+               data_sample_point == o.data_sample_point && fd_non_iso == o.fd_non_iso;
+    }
+    void        copy_timing(const InterfaceConfig& o) {
+        baudrate          = o.baudrate;
+        fd                = o.fd;
+        data_baudrate     = o.data_baudrate;
+        sample_point      = o.sample_point;
+        data_sample_point = o.data_sample_point;
+        fd_non_iso        = o.fd_non_iso;
+    }
     const std::string& remote_name() const { return remote.empty() ? name : remote; }
 };
 
@@ -216,11 +232,16 @@ struct InterfaceConfig {
 //   hw_socketcan       device (USB id, may be empty), channels (interface names) -> one output port per channel
 //   virtual_socketcan  channels (vcan interface names)                           -> one output port per channel
 //   grpc_socketcan     address (caneo gRPC server), prefix, channels (server names) -> one output port per channel;
-//                      only used with grpc.enabled, needs no baudrate block
+//                      only used with grpc.enabled; a baudrate block behind it configures the server's interface
+//                      (ConfigureInterface RPC at Start), without one the server keeps its own setting
 //   pcan               channels (pcan_usb1 ...; PEAK adapters on Windows)        -> one output port per channel
 //   vector             channels (vn1630_<serial>_ch1 ...; Vector interfaces on Windows) -> one output port per channel
-//   baudrate           baudrate or virtual_can, fd + data_baudrate (CAN FD)      1 in -> 1 out
+//   baudrate           baudrate or virtual_can, fd + data_baudrate (CAN FD), sample_point /
+//                      data_sample_point (0 = driver default), fd_non_iso        1 in -> 1 out
 //   xcp                xcp_* (CAN ids, address extension, timeout), name        1 in (XCP master on that channel)
+//   switch             switch_inputs / switch_outputs, switch_in / switch_out    N in -> M out; only the active input
+//                      passes, only to the active output (choose the adapter before a Baudrate block, or the DBC
+//                      after it); channels that only reach a closed input are not opened
 //   decode             dbc                                                       1 in -> 1 out
 //   live               -                                                         inputs -> live view
 //   log                format (mcap | blf)                                       inputs -> log file
@@ -238,6 +259,9 @@ struct PipelineNodeSpec {
     bool                     virtual_can = false;   // baudrate: no real bus, create a vcan device
     bool                     fd = false;            // baudrate: CAN FD
     uint32_t                 data_baudrate = 2'000'000;   // baudrate: CAN FD data phase
+    double                   sample_point = 0.0;          // baudrate: nominal sample point, 0 = driver default
+    double                   data_sample_point = 0.0;     // baudrate: data phase sample point, 0 = driver default
+    bool                     fd_non_iso = false;          // baudrate: non-ISO CAN FD (only if the other nodes need it)
     std::string              dbc;
     // xcp block
     uint32_t                 xcp_tx_id      = 0x7F0;   // master -> slave (CRO / commands)
@@ -245,6 +269,12 @@ struct PipelineNodeSpec {
     int                      xcp_addr_ext   = 0;       // address extension of all memory accesses
     int                      xcp_timeout_ms = 100;     // XCP T1
     bool                     xcp_pad        = false;   // pad frames to 8 / the next CAN FD length (MAX_DLC_REQUIRED)
+    bool                     xcp_brs        = true;    // CAN FD: bit rate switch (data phase at the data bit rate)
+    // switch block
+    int                      switch_inputs  = 2;       // number of input ports (1..8)
+    int                      switch_outputs = 1;       // number of output ports (1..8)
+    int                      switch_in      = 0;       // active input
+    int                      switch_out     = 0;       // active output
     std::string              format = "mcap";
     // ETH pipeline (Config::eth): udp_in (bind address + port), udp_out (host + port), proto_decode / proto_encode
     // (.proto file; `message` is unused, the flows pick the type), process (= the live flows, no settings); code / period_ms: unused (old Lua process block)
@@ -282,6 +312,7 @@ struct XcpTargetConfig {
     int         addr_ext   = 0;
     int         timeout_ms = 100;
     bool        pad        = false;
+    bool        brs        = true;    // CAN FD frames with bit rate switch (false: whole frame at the nominal rate)
     std::string grpc;            // remote channel of a caneo gRPC server ("host:port"), empty = local interface
     std::string remote;          // grpc: channel name on the server
     bool        pcan = false;    // PCAN-Basic channel: XCP opens it with these bit rates
@@ -357,7 +388,9 @@ struct Config {
     std::optional<std::filesystem::path> log_dir() const;
 
     // True if the parts that need a restart (sockets, decoders) differ.
-    bool same_channels(const Config& other) const;
+    // ignore_remote_timing: bit timing (baudrate, FD, sample points) of gRPC channels does not count - the server
+    // applies it at Start / "Apply on server", no restart needed.
+    bool same_channels(const Config& other, bool ignore_remote_timing = false) const;
 };
 
 // Loads caneo.yaml. Also understands the legacy layout, where graphs

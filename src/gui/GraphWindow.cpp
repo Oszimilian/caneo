@@ -375,7 +375,7 @@ void GraphWindow::render_toolbar(GraphTab& tab)
     }
 }
 
-void GraphWindow::render_plot(size_t ti, GraphTab& tab)
+void GraphWindow::render_plot(size_t ti, GraphTab& tab, bool inputs)
 {
     ImGuiIO& io = ImGui::GetIO();
 
@@ -411,7 +411,7 @@ void GraphWindow::render_plot(size_t ti, GraphTab& tab)
     // While following, the mouse wheel inside the plot changes the time
     // window instead of letting ImPlot zoom both axes.
     const ImVec2 mouse = io.MousePos;
-    const bool   wheel_in_plot = tab.follow && io.MouseWheel != 0.0f &&
+    const bool   wheel_in_plot = inputs && tab.follow && io.MouseWheel != 0.0f &&
                                  ImGui::IsWindowHovered() &&
                                  mouse.x >= tab.plot_rect[0] && mouse.y >= tab.plot_rect[1] &&
                                  mouse.x <= tab.plot_rect[2] && mouse.y <= tab.plot_rect[3];
@@ -423,7 +423,7 @@ void GraphWindow::render_plot(size_t ti, GraphTab& tab)
     }
 
     const std::string plot_id = std::format("##plot{}", ti);
-    if (ImPlot::BeginPlot(plot_id.c_str(), ImVec2(-1, -1), ImPlotFlags_NoTitle)) {
+    if (ImPlot::BeginPlot(plot_id.c_str(), ImVec2(-1, -1), ImPlotFlags_NoTitle | (inputs ? 0 : ImPlotFlags_NoInputs))) {
         ImPlot::SetupAxes("Time (s)", nullptr);
         if (has_y[1]) ImPlot::SetupAxis(ImAxis_Y2, nullptr, ImPlotAxisFlags_AuxDefault);
         if (has_y[2]) ImPlot::SetupAxis(ImAxis_Y3, nullptr, ImPlotAxisFlags_AuxDefault);
@@ -459,7 +459,7 @@ void GraphWindow::render_plot(size_t ti, GraphTab& tab)
         tab.fit_y  = false;
 
         // ── interaction ──
-        if (ImPlot::IsPlotHovered() && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+        if (inputs && ImPlot::IsPlotHovered() && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
                                         ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
             tab.drag_in_plot = true;
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseDown(ImGuiMouseButton_Right))
@@ -488,7 +488,7 @@ void GraphWindow::render_plot(size_t ti, GraphTab& tab)
             ImPlot::SetNextLineStyle(IMPLOT_AUTO_COL, 2.0f);
             ImPlot::PlotLine(s.label.c_str(), s.px.data(), s.py.data(), static_cast<int>(s.px.size()));
             s.color = ImGui::ColorConvertFloat4ToU32(ImPlot::GetLastItemColor());
-            if (ImPlot::IsLegendEntryHovered(s.label.c_str()) &&
+            if (inputs && ImPlot::IsLegendEntryHovered(s.label.c_str()) &&
                 ImGui::IsMouseReleased(ImGuiMouseButton_Right))
             {
                 pending_series_ctx_ = { ti, si, s.label, s.y_axis };
@@ -498,7 +498,7 @@ void GraphWindow::render_plot(size_t ti, GraphTab& tab)
         ImPlot::SetAxes(ImAxis_X1, ImAxis_Y1);
 
         // ── cursor read-out ──
-        if (ImPlot::IsPlotHovered() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+        if (inputs && ImPlot::IsPlotHovered() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
             !ImGui::IsMouseDown(ImGuiMouseButton_Right) && !tab.series.empty())
         {
             const double t = ImPlot::GetPlotMousePos(ImAxis_X1, ImAxis_Y1).x;
@@ -590,70 +590,272 @@ void GraphWindow::render_series_popup()
     ImGui::EndPopup();
 }
 
+void GraphWindow::request_add(SignalRef ref)
+{
+    std::lock_guard lock(mutex_);
+    pick_   = std::move(ref);
+    pick_graph_.reset();
+    visible = true;   // render() shows the tiles while pick_ is set
+    focus_  = true;
+}
+
+std::map<std::string, std::vector<size_t>> GraphWindow::membership() const
+{
+    std::lock_guard lock(mutex_);
+    std::map<std::string, std::vector<size_t>> out;
+    for (size_t i = 0; i < graphs_.size(); ++i)
+        for (const auto& s : graphs_[i].series) out[key(s.interface, s.msg_name, s.signal_name)].push_back(i);
+    return out;
+}
+
+void GraphWindow::show_graph(size_t idx)
+{
+    std::lock_guard lock(mutex_);
+    visible      = true;
+    focus_       = true;
+    open_graph_  = idx;   // big view of that graph
+    pick_.reset();
+}
+
+// Right-click menu of a graph (tile or big view): rename / clear / delete.
+void GraphWindow::graph_menu(size_t ti, GraphTab& tab)
+{
+    if (ImGui::MenuItem("Rename...")) {
+        rename_idx_ = ti;
+        std::snprintf(rename_buf_, sizeof(rename_buf_), "%s", tab.name.c_str());
+    }
+    if (ImGui::MenuItem("Clear data"))
+        for (auto& s : tab.series) s.data.clear();
+    ImGui::Separator();
+    if (ImGui::MenuItem("Delete graph")) delete_idx_ = ti;
+}
+
+// One tile of the overview: name + the names of its signals. Click = open the graph big (pick mode: add the
+// signal here -> axis popup), right-click = rename / clear / delete.
+void GraphWindow::render_tile(size_t ti, GraphTab& tab, ImVec2 size)
+{
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::PushID(static_cast<int>(ti));
+    if (scroll_to_ && *scroll_to_ == ti) {   // scrolls the tile list (this tile's top)
+        ImGui::SetScrollHereY(0.0f);
+        scroll_to_.reset();
+    }
+    ImGui::BeginChild("##tile", size, ImGuiChildFlags_Border, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::TextUnformatted(tab.name.c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("(%zu signal%s)", tab.series.size(), tab.series.size() == 1 ? "" : "s");
+    ImGui::Separator();
+    if (tab.series.empty()) {
+        ImGui::TextDisabled(pick_ ? "empty - click to add the signal" : "empty");
+    } else {
+        // the signal names (with axis), as many as fit; the rest as "+N more"
+        const float line = ImGui::GetTextLineHeightWithSpacing();
+        const int   fit  = std::max(1, static_cast<int>(ImGui::GetContentRegionAvail().y / line));
+        const int   n    = static_cast<int>(tab.series.size());
+        const int   show = n > fit ? fit - 1 : n;
+        const char* axis[] = {"Y1", "Y2", "Y3"};
+        for (int k = 0; k < show; ++k) {
+            const auto& sr = tab.series[static_cast<size_t>(k)];
+            ImGui::TextDisabled("%s", axis[std::clamp(sr.y_axis, 0, 2)]);
+            ImGui::SameLine();
+            ImGui::TextUnformatted(sr.label.c_str());
+        }
+        if (show < n) ImGui::TextDisabled("+%d more", n - show);
+    }
+
+    const bool hov = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                     !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    if (hov && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        if (pick_) {
+            pick_graph_      = ti;
+            open_pick_popup_ = true;
+        } else {
+            open_graph_ = ti;
+        }
+    }
+    if (hov && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) ImGui::OpenPopup("##tile_ctx");
+    if (ImGui::BeginPopup("##tile_ctx")) {
+        graph_menu(ti, tab);
+        ImGui::EndPopup();
+    }
+    if (hov) ImGui::SetTooltip(pick_ ? "Add the signal to \"%s\"" : "Open \"%s\" (right-click: rename / clear / delete)", tab.name.c_str());
+    ImGui::EndChild();
+    ImGui::PopID();
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p1(p0.x + size.x, p0.y + size.y);
+    const bool flashing = flash_graph_ && *flash_graph_ == ti && std::chrono::steady_clock::now() < flash_until_;
+    if (pick_) {
+        dl->AddRectFilled(p0, p1, hov ? IM_COL32(40, 150, 220, 60) : IM_COL32(40, 150, 220, 22), 4.0f);
+        dl->AddRect(p0, p1, IM_COL32(40, 150, 220, hov ? 255 : 140), 4.0f, 0, hov ? 3.0f : 1.5f);
+    } else if (flashing) {
+        dl->AddRect(p0, p1, IM_COL32(40, 150, 220, 255), 4.0f, 0, 3.0f);
+    } else if (hov) {
+        dl->AddRect(p0, p1, IM_COL32(40, 150, 220, 200), 4.0f, 0, 2.0f);
+    }
+}
+
+// One graph big: name (right-click menu), toolbar, home button top right, plot.
+void GraphWindow::render_big(size_t ti, GraphTab& tab)
+{
+    ImGui::PushID(static_cast<int>(ti));
+    // home button fixed at the top right, the toolbar gets the rest (clipped, never pushes it out)
+    const float  h = ImGui::GetFrameHeight(), bw = h * 1.3f;
+    const ImVec2 start = ImGui::GetCursorPos();
+    ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - bw);
+    if (ImGui::Button("##home", ImVec2(bw, h))) open_graph_.reset();
+    {
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        const ImU32  c = ImGui::GetColorU32(ImGuiCol_Text);
+        const float  w = b.x - a.x, hh = b.y - a.y;
+        const ImVec2 roof[] = {ImVec2(a.x + w * 0.2f, a.y + hh * 0.5f), ImVec2(a.x + w * 0.5f, a.y + hh * 0.18f),
+                               ImVec2(a.x + w * 0.8f, a.y + hh * 0.5f)};
+        ImGui::GetWindowDrawList()->AddPolyline(roof, 3, c, 0, 2.0f);
+        ImGui::GetWindowDrawList()->AddRect(ImVec2(a.x + w * 0.3f, a.y + hh * 0.48f), ImVec2(a.x + w * 0.7f, a.y + hh * 0.82f), c, 0, 0, 2.0f);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("All graphs (tiles)");
+    ImGui::SetCursorPos(start);
+
+    ImGui::BeginChild("##graph_toolbar", ImVec2(ImGui::GetContentRegionAvail().x - bw - ImGui::GetStyle().ItemSpacing.x, h),
+                      ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(tab.name.c_str());
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Right-click: rename / clear / delete");
+    if (ImGui::BeginPopupContextItem("##big_ctx")) {
+        graph_menu(ti, tab);
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    render_toolbar(tab);
+    ImGui::EndChild();
+
+    if (tab.series.empty()) {
+        ImGui::Spacing();
+        ImGui::TextWrapped("Empty graph - use the graph button next to a signal in the Trace window.");
+    } else {
+        render_plot(ti, tab, true);
+    }
+    ImGui::PopID();
+}
+
+// The big "+": a new graph (in pick mode: with the signal on Y1).
+bool GraphWindow::render_plus_tile(ImVec2 size)
+{
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const bool   clicked = ImGui::InvisibleButton("##plus_tile", size);
+    const bool   hov = ImGui::IsItemHovered();
+    ImDrawList*  dl = ImGui::GetWindowDrawList();
+    const ImVec2 p1(p0.x + size.x, p0.y + size.y);
+    const ImU32  col = pick_ || hov ? IM_COL32(40, 150, 220, 255) : ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    dl->AddRectFilled(p0, p1, hov ? IM_COL32(40, 150, 220, 40) : ImGui::GetColorU32(ImGuiCol_FrameBg, 0.5f), 6.0f);
+    dl->AddRect(p0, p1, col, 6.0f, 0, pick_ ? 2.5f : 1.5f);
+    const ImVec2 c((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f);
+    const float  r = std::min(size.x, size.y) * 0.18f, w = std::max(4.0f, r * 0.18f);
+    dl->AddRectFilled(ImVec2(c.x - r, c.y - w * 0.5f), ImVec2(c.x + r, c.y + w * 0.5f), col, w * 0.5f);
+    dl->AddRectFilled(ImVec2(c.x - w * 0.5f, c.y - r), ImVec2(c.x + w * 0.5f, c.y + r), col, w * 0.5f);
+    const char* text = pick_ ? "new graph with this signal" : "new graph";
+    const ImVec2 ts = ImGui::CalcTextSize(text);
+    dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y + r + ImGui::GetFontSize() * 0.5f), col, text);
+    return clicked;
+}
+
+std::optional<std::pair<size_t, int>> GraphWindow::render_pick_popup()
+{
+    if (open_pick_popup_) {
+        ImGui::OpenPopup("##pick_axis");
+        open_pick_popup_ = false;
+    }
+    std::optional<std::pair<size_t, int>> chosen;
+    if (!ImGui::BeginPopup("##pick_axis")) return chosen;
+    if (!pick_ || !pick_graph_ || *pick_graph_ >= graphs_.size()) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return chosen;
+    }
+    auto& tab = graphs_[*pick_graph_];
+    ImGui::Text("%s -> %s", pick_->signal_name.c_str(), tab.name.c_str());
+    ImGui::Separator();
+    const char* labels[] = {"Y1 (left)", "Y2 (right)", "Y3 (right)"};
+    for (int a = 0; a < 3; ++a) {
+        int on_axis = 0;
+        for (const auto& s : tab.series) on_axis += s.y_axis == a;
+        const std::string item = on_axis ? std::format("{}   ({} signal{})", labels[a], on_axis, on_axis == 1 ? "" : "s") : labels[a];
+        if (ImGui::MenuItem(item.c_str())) chosen = std::make_pair(*pick_graph_, a);
+    }
+    ImGui::EndPopup();
+    return chosen;
+}
+
 void GraphWindow::render()
 {
+    {
+        std::lock_guard lock(mutex_);
+        if (focus_) {
+            ImGui::SetNextWindowFocus();
+            ImGui::SetNextWindowCollapsed(false);
+            focus_ = false;
+        }
+    }
     if (!ImGui::Begin(title(), &visible)) {
         ImGui::End();
         return;
     }
 
-    std::lock_guard lock(mutex_);
+    std::unique_lock lock(mutex_);
+    const float em = ImGui::GetFontSize();
 
-    if (graphs_.empty()) {
-        ImGui::TextDisabled("No graphs yet.");
-        if (ImGui::Button("+ Add Graph"))
-            add_graph_unlocked({}, DEFAULT_WINDOW_S, true);
-        ImGui::TextDisabled("Then right-click a signal in the Trace window to plot it.");
-        ImGui::End();
-        return;
+    if (pick_) {
+        ImGui::TextColored(ImVec4(0.16f, 0.59f, 0.86f, 1.0f), "Add %s%s%s: click a graph (then choose the Y axis) or +",
+                           pick_->msg_name.c_str(), pick_->msg_name.empty() ? "" : "/", pick_->signal_name.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Cancel") || (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+                                             ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsPopupOpen("##pick_axis")))
+            pick_.reset();
     }
 
     bool add_requested = false;
-    if (ImGui::BeginTabBar("##graphs", ImGuiTabBarFlags_Reorderable |
-                                       ImGuiTabBarFlags_AutoSelectNewTabs |
-                                       ImGuiTabBarFlags_FittingPolicyScroll)) {
-        for (size_t ti = 0; ti < graphs_.size(); ++ti) {
-            auto& tab = graphs_[ti];
-            const std::string tab_label = std::format("{}###graph{}", tab.name, ti);
-            const bool open = ImGui::BeginTabItem(tab_label.c_str());
-
-            if (ImGui::BeginPopupContextItem()) {
-                if (ImGui::MenuItem("Rename...")) {
-                    rename_idx_ = ti;
-                    std::snprintf(rename_buf_, sizeof(rename_buf_), "%s", tab.name.c_str());
-                }
-                if (ImGui::MenuItem("Clear data"))
-                    for (auto& s : tab.series) s.data.clear();
-                ImGui::Separator();
-                if (ImGui::MenuItem("Delete graph"))
-                    delete_idx_ = ti;
-                ImGui::EndPopup();
-            }
-
-            if (!open)
-                continue;
-
-            render_toolbar(tab);
-            if (tab.series.empty()) {
-                ImGui::Spacing();
-                ImGui::TextDisabled("Empty graph - right-click a signal in the Trace window and choose \"%s\".",
-                                    tab.name.c_str());
+    if (open_graph_ && *open_graph_ < graphs_.size() && !pick_) {
+        render_big(*open_graph_, graphs_[*open_graph_]);
+    } else {
+        open_graph_.reset();
+        // overview: 4 tiles per row, the last one is the big "+"
+        constexpr size_t COLS  = 4;
+        const ImVec2     avail = ImGui::GetContentRegionAvail();
+        const float      gap   = ImGui::GetStyle().ItemSpacing.x;
+        const float      tile_w = std::floor((avail.x - gap * (COLS - 1) - ImGui::GetStyle().ScrollbarSize) / COLS);
+        const float      tile_h = std::max(em * 8, tile_w * 0.62f);
+        const size_t     n = graphs_.size() + 1;
+        ImGui::BeginChild("##tiles", ImVec2(0, 0));
+        for (size_t i = 0; i < n; ++i) {
+            if (i % COLS != 0) ImGui::SameLine(0, gap);
+            if (i < graphs_.size()) {
+                render_tile(i, graphs_[i], ImVec2(tile_w, tile_h));
             } else {
-                render_plot(ti, tab);
+                if (render_plus_tile(ImVec2(tile_w, tile_h))) add_requested = true;
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip(pick_ ? "New graph with this signal (Y1)" : "New empty graph");
             }
-            ImGui::EndTabItem();
         }
-        if (ImGui::TabItemButton("+", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip))
-            add_requested = true;
-        ImGui::EndTabBar();
+        if (graphs_.empty() && !pick_)
+            ImGui::TextDisabled("Use the graph button next to a signal in the Trace window to plot it.");
+        ImGui::EndChild();
     }
 
     render_series_popup();
+    if (const auto c = render_pick_popup(); c && pick_) {
+        const SignalRef r = *pick_;
+        pick_.reset();
+        pick_graph_.reset();
+        lock.unlock();   // add_signal locks
+        add_signal(c->first, r.interface, r.msg_id, r.msg_name, r.signal_name, r.y_min, r.y_max, c->second);
+        lock.lock();
+        flash_graph_ = c->first;
+        flash_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+    }
 
     // Rename dialog
-    if (rename_idx_) {
+    if (rename_idx_ && !ImGui::IsPopupOpen("Rename graph"))
         ImGui::OpenPopup("Rename graph");
-    }
     if (ImGui::BeginPopupModal("Rename graph", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         if (ImGui::IsWindowAppearing())
             ImGui::SetKeyboardFocusHere();
@@ -676,12 +878,25 @@ void GraphWindow::render()
     if (delete_idx_) {
         if (*delete_idx_ < graphs_.size())
             graphs_.erase(graphs_.begin() + static_cast<std::ptrdiff_t>(*delete_idx_));
+        if (open_graph_ && *delete_idx_ <= *open_graph_) open_graph_.reset();
         delete_idx_.reset();
         pending_series_ctx_.reset();
+        flash_graph_.reset();
     }
 
-    if (add_requested)
-        add_graph_unlocked({}, DEFAULT_WINDOW_S, true);
+    if (add_requested) {
+        const size_t idx = add_graph_unlocked({}, DEFAULT_WINDOW_S, true);
+        if (pick_) {
+            const SignalRef r = *pick_;
+            pick_.reset();
+            lock.unlock();
+            add_signal(idx, r.interface, r.msg_id, r.msg_name, r.signal_name, r.y_min, r.y_max, 0);
+            lock.lock();
+        }
+        scroll_to_   = idx;
+        flash_graph_ = idx;
+        flash_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+    }
 
     ImGui::End();
 }

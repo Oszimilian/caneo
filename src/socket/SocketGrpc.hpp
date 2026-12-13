@@ -27,7 +27,8 @@ public:
     const std::string& server_address() const { return server_address_; }
     bool               connected() const { return connected_; }
 
-    void send(uint64_t id, const std::vector<uint8_t>& data);
+    // fd: CAN FD frame even with <= 8 bytes (> 8 bytes are always FD), brs: bit rate switch; bit 31 of id = 29-bit ID
+    void send(uint64_t id, const std::vector<uint8_t>& data, bool fd = false, bool brs = true);
 
     friend std::ostream& operator<<(std::ostream& os, const SocketGrpc& s);
 

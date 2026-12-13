@@ -1,0 +1,28 @@
+# Switch blocks: in 1 (can5) is active, the PCAN channel and can7 (behind its own Baudrate block) are not opened;
+# the second switch sends can5 to b.dbc only (the Log block behind a.dbc gets nothing).
+pipeline:
+  nodes:
+    - {id: 1, type: pcan, x: 0, y: 0, channels: [pcan_usb1]}
+    - {id: 2, type: hw_socketcan, x: 0, y: 150, channels: [can5]}
+    - {id: 3, type: hw_socketcan, x: 0, y: 300, channels: [can7]}
+    - {id: 4, type: baudrate, x: 160, y: 300, baudrate: 500000, virtual: false}
+    - {id: 5, type: switch, x: 320, y: 0, inputs: 3, outputs: 1, active_in: 1, active_out: 0}
+    - {id: 6, type: baudrate, x: 480, y: 0, baudrate: 1000000, virtual: false}
+    - {id: 7, type: xcp, x: 640, y: 150, name: ECU, tx_id: 0x7e0, rx_id: 0x7e1, addr_ext: 0, timeout_ms: 100, pad: false}
+    - {id: 8, type: switch, x: 640, y: 0, inputs: 1, outputs: 2, active_in: 0, active_out: 1}
+    - {id: 9, type: decode, x: 800, y: 0, dbc: a.dbc}
+    - {id: 10, type: decode, x: 800, y: 150, dbc: b.dbc}
+    - {id: 11, type: live, x: 960, y: 0}
+    - {id: 12, type: log, x: 960, y: 150, format: blf}
+  links:
+    - [1, 0, 5, 0]
+    - [2, 0, 5, 1]
+    - [3, 0, 4, 0]
+    - [4, 0, 5, 2]
+    - [5, 0, 6, 0]
+    - [6, 0, 7, 0]
+    - [6, 0, 8, 0]
+    - [8, 0, 9, 0]
+    - [8, 1, 10, 0]
+    - [9, 0, 12, 0]
+    - [10, 0, 11, 0]

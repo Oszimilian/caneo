@@ -573,11 +573,11 @@ void Channel::remove_listener(int id)
     impl_->listeners.erase(id);
 }
 
-std::string Channel::send(uint32_t id, const std::vector<uint8_t>& data, bool fd)
+std::string Channel::send(uint32_t id, const std::vector<uint8_t>& data, bool fd, bool brs)
 {
     Frame sent;
     sent.id = id & 0x1FFFFFFFu;
-    const uint32_t ext = sent.id > 0x7FF ? XL_CAN_EXT_MSG_ID : 0;
+    const uint32_t ext = (id & 0x80000000u) || sent.id > 0x7FF ? XL_CAN_EXT_MSG_ID : 0;   // bit 31 = 29-bit ID
     XLstatus s;
     {
         std::lock_guard lock(impl_->io_mutex);
@@ -587,10 +587,11 @@ std::string Channel::send(uint32_t id, const std::vector<uint8_t>& data, bool fd
             auto& m = ev.v.msg;
             ev.v.tag = XL_CAN_EV_TAG_TX_MSG;
             m.can_id = sent.id | ext;
-            sent.fd = sent.brs = fd || data.size() > 8;
+            sent.fd  = fd || data.size() > 8;
+            sent.brs = sent.fd && brs;
             const std::size_t n = std::min<std::size_t>(data.size(), sent.fd ? 64 : 8);
             m.dlc = sent.fd ? len_to_dlc(n) : static_cast<uint8_t>(n);
-            if (sent.fd) m.msg_flags = XL_CAN_TXMSG_FLAG_EDL | XL_CAN_TXMSG_FLAG_BRS;
+            if (sent.fd) m.msg_flags = XL_CAN_TXMSG_FLAG_EDL | (brs ? XL_CAN_TXMSG_FLAG_BRS : 0);
             std::copy_n(data.begin(), n, m.data);   // padding stays 0
             sent.data.assign(m.data, m.data + (sent.fd ? FD_LENGTHS[m.dlc] : n));
             unsigned count = 0;
@@ -652,7 +653,7 @@ std::shared_ptr<Channel> Channel::open(const std::string& name, const Settings&)
 
 int         Channel::add_listener(Listener) { return 0; }
 void        Channel::remove_listener(int) {}
-std::string Channel::send(uint32_t, const std::vector<uint8_t>&, bool) { return "Vector: Windows only"; }
+std::string Channel::send(uint32_t, const std::vector<uint8_t>&, bool, bool) { return "Vector: Windows only"; }
 std::string Channel::reset() { return "Vector: Windows only"; }
 
 #endif

@@ -2,6 +2,7 @@
 #include "compat/platform.hpp"
 #include "Pipeline.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -24,14 +25,14 @@ std::optional<std::filesystem::path> Config::log_dir() const {
     return expand_path(log_file_path);
 }
 
-bool Config::same_channels(const Config& other) const {
+bool Config::same_channels(const Config& other, bool ignore_remote_timing) const {
     if (virtual_can != other.virtual_can || interfaces.size() != other.interfaces.size())
         return false;
     for (std::size_t i = 0; i < interfaces.size(); ++i) {
         const auto& a = interfaces[i];
         const auto& b = other.interfaces[i];
-        if (a.name != b.name || a.dbc != b.dbc || a.baudrate != b.baudrate || a.fd != b.fd ||
-            a.data_baudrate != b.data_baudrate ||
+        const bool timing_ok = a.same_timing(b) || (ignore_remote_timing && a.is_remote() && b.is_remote());
+        if (a.name != b.name || a.dbc != b.dbc || !timing_ok ||
             a.virtual_can != b.virtual_can || a.live != b.live || a.log != b.log ||
             a.grpc != b.grpc || a.remote != b.remote || a.pcan != b.pcan || a.vector != b.vector)
             return false;
@@ -234,12 +235,20 @@ static PipelineSpec parse_pipeline(const YAML::Node& n) {
             s.virtual_can = get_or<bool>(e, "virtual", false);
             s.fd            = get_or<bool>(e, "fd", false);
             s.data_baudrate = get_or<uint32_t>(e, "data_baudrate", s.data_baudrate);
+            s.sample_point      = get_or<double>(e, "sample_point", 0.0);
+            s.data_sample_point = get_or<double>(e, "data_sample_point", 0.0);
+            s.fd_non_iso        = get_or<bool>(e, "fd_non_iso", false);
             s.dbc         = get_or<std::string>(e, "dbc", "");
             s.xcp_tx_id      = get_or<uint32_t>(e, "tx_id", s.xcp_tx_id);
             s.xcp_rx_id      = get_or<uint32_t>(e, "rx_id", s.xcp_rx_id);
             s.xcp_addr_ext   = get_or<int>(e, "addr_ext", s.xcp_addr_ext);
             s.xcp_timeout_ms = get_or<int>(e, "timeout_ms", s.xcp_timeout_ms);
             s.xcp_pad        = get_or<bool>(e, "pad", s.xcp_pad);
+            s.xcp_brs        = get_or<bool>(e, "brs", true);
+            s.switch_inputs  = std::clamp(get_or<int>(e, "inputs", s.switch_inputs), 1, 8);
+            s.switch_outputs = std::clamp(get_or<int>(e, "outputs", s.switch_outputs), 1, 8);
+            s.switch_in      = std::clamp(get_or<int>(e, "active_in", 0), 0, s.switch_inputs - 1);
+            s.switch_out     = std::clamp(get_or<int>(e, "active_out", 0), 0, s.switch_outputs - 1);
             s.format      = get_or<std::string>(e, "format", "mcap");
             s.address     = get_or<std::string>(e, "address", s.address);
             s.prefix      = get_or<std::string>(e, "prefix", "");
@@ -310,9 +319,12 @@ static void emit_pipeline(YAML::Emitter& out, const PipelineSpec& p, const char*
         } else if (n.type == "baudrate") {
             out << YAML::Key << "baudrate" << YAML::Value << n.baudrate;
             out << YAML::Key << "virtual" << YAML::Value << n.virtual_can;
+            if (n.sample_point > 0) out << YAML::Key << "sample_point" << YAML::Value << n.sample_point;
             if (n.fd) {
                 out << YAML::Key << "fd" << YAML::Value << true;
                 out << YAML::Key << "data_baudrate" << YAML::Value << n.data_baudrate;
+                if (n.data_sample_point > 0) out << YAML::Key << "data_sample_point" << YAML::Value << n.data_sample_point;
+                if (n.fd_non_iso) out << YAML::Key << "fd_non_iso" << YAML::Value << true;
             }
         } else if (n.type == "xcp") {
             out << YAML::Key << "tx_id" << YAML::Value << YAML::Hex << n.xcp_tx_id << YAML::Dec;
@@ -320,6 +332,12 @@ static void emit_pipeline(YAML::Emitter& out, const PipelineSpec& p, const char*
             out << YAML::Key << "addr_ext" << YAML::Value << n.xcp_addr_ext;
             out << YAML::Key << "timeout_ms" << YAML::Value << n.xcp_timeout_ms;
             out << YAML::Key << "pad" << YAML::Value << n.xcp_pad;
+            if (!n.xcp_brs) out << YAML::Key << "brs" << YAML::Value << false;
+        } else if (n.type == "switch") {
+            out << YAML::Key << "inputs" << YAML::Value << n.switch_inputs;
+            out << YAML::Key << "outputs" << YAML::Value << n.switch_outputs;
+            out << YAML::Key << "active_in" << YAML::Value << n.switch_in;
+            out << YAML::Key << "active_out" << YAML::Value << n.switch_out;
         } else if (n.type == "decode") {
             out << YAML::Key << "dbc" << YAML::Value << n.dbc;
         } else if (n.type == "log") {
@@ -442,6 +460,9 @@ static Config parse_config(const YAML::Node& root) {
                 cfg.virtual_can = get_or<bool>(entry.second, "virtual", false);
                 cfg.fd            = get_or<bool>(entry.second, "fd", false);
                 cfg.data_baudrate = get_or<uint32_t>(entry.second, "data_baudrate", 0);
+                cfg.sample_point      = get_or<double>(entry.second, "sample_point", 0.0);
+                cfg.data_sample_point = get_or<double>(entry.second, "data_sample_point", 0.0);
+                cfg.fd_non_iso        = get_or<bool>(entry.second, "fd_non_iso", false);
                 cfg.live        = get_or<bool>(entry.second, "live", true);
                 cfg.log         = get_or<bool>(entry.second, "log", true);
                 cfg.grpc        = get_or<std::string>(entry.second, "grpc", "");
@@ -610,10 +631,14 @@ std::string config_to_yaml(const Config& config) {
         out << YAML::Key << "dbc" << YAML::Value << iface.dbc;
         if (iface.baudrate > 0)
             out << YAML::Key << "baudrate" << YAML::Value << iface.baudrate;
+        if (iface.sample_point > 0) out << YAML::Key << "sample_point" << YAML::Value << iface.sample_point;
         if (iface.fd) {
             out << YAML::Key << "fd" << YAML::Value << true;
             if (iface.data_baudrate > 0)
                 out << YAML::Key << "data_baudrate" << YAML::Value << iface.data_baudrate;
+            if (iface.data_sample_point > 0)
+                out << YAML::Key << "data_sample_point" << YAML::Value << iface.data_sample_point;
+            if (iface.fd_non_iso) out << YAML::Key << "fd_non_iso" << YAML::Value << true;
         }
         if (iface.virtual_can) out << YAML::Key << "virtual" << YAML::Value << true;
         if (iface.pcan)        out << YAML::Key << "pcan" << YAML::Value << true;

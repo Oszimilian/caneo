@@ -31,7 +31,7 @@ SocketCAN::~SocketCAN() = default;
 void SocketCAN::start() {}
 void SocketCAN::stop() {}
 const std::string& SocketCAN::interface() const { return interface_; }
-void SocketCAN::send(uint64_t, const std::vector<uint8_t>&, bool) {}
+void SocketCAN::send(uint64_t, const std::vector<uint8_t>&, bool, bool) {}
 void SocketCAN::asyncRead() {}
 bool SocketCAN::readFrame() { return false; }
 
@@ -53,6 +53,17 @@ std::vector<std::string> plan_setup(const Config& cfg, std::vector<std::string>*
 std::string run_privileged(const std::vector<std::string>& commands, bool)
 {
     return commands.empty() ? std::string{} : std::string("privileged interface setup is not available on this platform");
+}
+
+std::vector<std::string> plan_link(const InterfaceConfig& iface, std::vector<std::string>* warnings)
+{
+    if (warnings) warnings->push_back(std::format("{}: local SocketCAN channel not available", iface.name));
+    return {};
+}
+
+std::string run_direct(const std::vector<std::string>& commands)
+{
+    return commands.empty() ? std::string{} : std::string("interface setup is not available on this platform");
 }
 
 void setup_interfaces(const Config& cfg)

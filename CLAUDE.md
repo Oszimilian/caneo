@@ -32,7 +32,7 @@ A CAN bus visualization and send tool written in C++23.
 - Yocto scarthgap (GCC 13 / glibc 2.39) in Docker (`caneo-yocto`), layers pinned in `layers.txt`, own layer `meta-caneo`
 - `build.sh sdk` (meta-toolchain) -> `build.sh caneo` (conan profile `rpi5` from the SDK env, headless cross build) ->
   `build.sh image` (`caneo-image`, binary from `meta-caneo/recipes-apps/caneo/files/caneo`)
-- PCAN-M.2 = `peak_pciefd` (kernel fragment `can-peak.cfg`, `dtparam=pciex1` + `dtoverlay=pcie-32bit-dma-pi5`, else DMA alloc fails with -12); can0/1/3 CAN 1M, can2 FD 1M/5M via
+- PCAN-M.2 = `peak_pciefd` (kernel fragment `can-peak.cfg`, `dtparam=pciex1` + `dtoverlay=pcie-32bit-dma-pi5`, else DMA alloc fails with -12); can0/1/3 CAN 1M, can2 ISO FD 1M @ 85 % / 1M @ 80 % (ECU timing) via
   systemd-networkd; eth 192.168.10.75/24; user can/can; `caneo.service` = `--headless --grpc_server` (port 50051)
 
 # C++ conventions
@@ -59,12 +59,28 @@ A CAN bus visualization and send tool written in C++23.
   Old files with only `interfaces:` get a graph generated (`pipeline_from_interfaces()`); `interfaces:` is still written for compatibility
 - Blocks: `hw_socketcan` (USB/PCI adapter from `detect_can_devices()` in `src/setup/CanDevices.*`, one output port per channel),
   `virtual_socketcan` (vcan names), `grpc_socketcan` (remote channels of a caneo `--grpc_server`, see "Remote channels" below), `baudrate` (bit/s or `virtual`, `fd` + `data_baudrate` = CAN FD), `decode` (DBC), `live` (trace/graphs),
-  `log` (format mcap|blf), `xcp` (XCP master: name, `tx_id`/`rx_id`, `addr_ext`, `timeout_ms`, `pad`; input only)
-- `xcp` blocks are derived into `Config::xcp_targets` (`XcpTargetConfig`, fd from the channel); XCP parameter changes need no restart
+  `log` (format mcap|blf), `xcp` (XCP master: name, `tx_id`/`rx_id`, `addr_ext`, `timeout_ms`, `pad`; input only),
+  `switch` (`switch_inputs` / `switch_outputs` ports 1..8, active `switch_in` / `switch_out`; YAML inputs/outputs/active_in/active_out):
+  `derive_interfaces()` follows links port-wise, a switch passes only active in -> active out; a channel that hits a closed input
+  and reaches no live/log/xcp is not derived (not opened); `logging.format` only from Log blocks a channel really reaches
+- `xcp` blocks are derived into `Config::xcp_targets` (`XcpTargetConfig`, fd from the channel, `brs` from the block's `xcp_brs`,
+  YAML `brs: false`); XCP parameter changes need no restart
 - Per interface derived: `baudrate`, `virtual_can`, `dbc`, `live` (reaches a Live block), `log` (reaches a Log block); channels that
   are connected to nothing are dropped. `logging.format` follows the fed Log blocks (mcap / blf / both). `run_gui` only forwards frames
   to the GUI / log when the flag is set; `setup_interfaces()` creates vcan per interface (`virtual_can`)
 - GUI: Settings tab "Channels" (`PipelineWindow::render_contents`, imnodes, own context + editor); channel changes need a restart (banner with Save & Restart)
+- Link rule (PipelineWindow IsLinkCreated): an output feeds at most one `decode`; creating X -> decode moves X's direct
+  live/log links behind the decode, X -> live/log is refused (`link_error_`) while X feeds a decode
+- Drop-on-link insert in every imnodes editor (Pipeline, Flow, ETH pipeline): `src/gui/ImNodesInsert.hpp` (`ins_`): nodes via
+  `ins_.begin_node()`, attributes via `ins_.begin_in/end_in/begin_out/end_out` (pin = node border at the attribute row), `ins_.update(links, can_insert)` after EndNodeEditor
+  (bezier hit test, highlighted link while dragging), `node_button()` after the title bar ("insert?"), `popup()` -> `insert_into()`
+  (A->B becomes A->n(0), n(0)->B); only unconnected blocks with in + out ports; `update(links, can_insert, &Snap)` (all three editors):
+  dragged node's pin within 1.5 em of an opposite pin of another node -> blue preview line, release -> `take_snap()`
+  returns (out, in) to link (no confirmation)
+  (`Snap::can_link`: flow inputs must be free; pipelines: link rules pass, link is new, one-source inputs free; the confirmed link goes through the same `add_link` as a drawn one). Headless test `caneo_imnodes_test` (simulated mouse: snap + link highlight + clipboard)
+- Ctrl+C / Ctrl+V in every imnodes editor: `src/gui/ImNodesClipboard.hpp` (`clip_`, template on node / link spec): selected
+  blocks + links between them, paste at the mouse (new ids, `fix(copy, original)`: unique names; Pipeline: device blocks =
+  `new_node(type)` = next free channels, gRPC channels cleared; ETH: unique stream names, next udp_in port), `select_pasted()` next frame
 
 ## Remote channels (gRPC SocketCAN)
 - Config `grpc: {enabled}` (`GrpcConfig`, Settings > General > "Remote (gRPC)"); only then the block `grpc_socketcan` is offered
@@ -76,7 +92,13 @@ A CAN bus visualization and send tool written in C++23.
 - "Reset HW" (menu bar next to Stop, `Gui::render_reset_button`, `set_reset_control`): `reset_interfaces()` (InterfaceSetup) takes
   channels down + up via SIOCSIFFLAGS (controller restart, bitrate stays, open sockets keep working); without CAP_NET_ADMIN one
   `run_privileged()`. Remote channels: `ResetInterfaces` RPC (`reset_remote_interfaces()`), server resets only its own channels, never prompts
-- `RawCanFrame` carries `fd` / `brs`. The old global `--grpc_client=host:port` (all channels remote) still works
+- `RawCanFrame` carries `fd` / `brs` (the server honours `brs`: `set_fd_send_fn(iface, id, data, brs)`). The old global `--grpc_client=host:port` (all channels remote) still works
+- Baudrate block behind a gRPC block: derived like local (bit rate, fd, sample points, non-ISO), `configure_remote_channels()`
+  at Start (GUI start_channels, main for TUI/headless) -> `ConfigureInterface` RPC -> server `plan_link()` + `run_direct()` (no sudo,
+  needs CAP_NET_ADMIN), only its own SocketCAN channels. Remote bit timing needs no restart (`same_channels(.., ignore_remote_timing)`):
+  `AppState::remote_timing_changes()` / `adopt_remote_timing()`; Start adopts the edited timing (run_gui copies it from
+  `app_state.running()` into `app.config`), PipelineWindow "Apply on server" (`render_remote_timing`, async) applies it while running `ListInterfaces` reports the real link (`read_can_link()`: `link` summary,
+  sample points, non-ISO, can_state, berr counters, clock)
 
 ## Start-up modes (`src/main.cpp`, `AppConfig`)
 - No flag = GUI; `--tui` = terminal UI; `--headless` = the former no-UI default (print/log). Without a config file (no `caneo.yaml`, no
@@ -93,7 +115,11 @@ A CAN bus visualization and send tool written in C++23.
 ## Interface setup (`src/setup/`)
 - `plan_setup(Config)` -> privileged commands; `run_privileged()`; `setup_interfaces(Config)` = both for the CLI modes
 - `virtual: true`: loads `vcan` kernel module, creates missing vcan interfaces, brings them up
-- `virtual: false`: sets CAN bitrate and brings up real interfaces (skips if already up)
+- `virtual: false`: `plan_link()` per interface: `read_can_link()` (`src/setup/CanLink.*`, parses `ip -details -statistics`) vs. the
+  config (`can_link_matches()`: bit rates, FD, non-ISO, sample points that are set, +-0.6 %); differs -> down, `ip link set X
+  can_link_args()` (`... sample-point S dbitrate D dsample-point DS fd on fd-non-iso off`), up. `InterfaceConfig::sample_point` /
+  `data_sample_point` (0 = driver default) / `fd_non_iso` from the Baudrate block (new blocks 0.85 / 0.80). `run_privileged()`
+  skips sudo when the process has CAP_NET_ADMIN (CapEff) and no modprobe is needed
 - Uses `if_nametoindex()` + `/sys/class/net/<name>/operstate` for existence/state checks
 
 ## PCAN on Windows (`src/pcan/`)
@@ -145,6 +171,8 @@ A CAN bus visualization and send tool written in C++23.
   (not saved to the .slx) and writes `_BUILD/model_ert_rtw/model.a2l` (`coder.asap2.export`, LONG_IDENTIFIER = block path from the
   code descriptor, ECU addresses via MapFile from `_BUILD/linux/model` if it exists)
 - Transports (`XcpTransport` base): `XcpCanTransport` = own raw socket per master (filter on the slave ID, FD frames, MTU check), blocking with poll();
+  BRS: `XcpTransport::set_brs()` (from `XcpTargetConfig::brs`), all transports; `link_report()` (CAN: `read_can_link`, gRPC:
+  ListInterfaces) is logged at connect and in timeout errors. XcpView toolbar: `render_bus_status()` + `poll_bus()` logs state changes;
   `XcpGrpcTransport` for `grpc_socketcan` channels (`XcpTargetConfig::grpc` / `remote` from the pipeline): checks the channel via ListInterfaces
   (fd from the server), CROs via the Send RPC (`fd` flag -> server `set_fd_send_fn`, FD frame also for <= 8 bytes), own Subscribe stream
   filtered on rx_id (server sends initial metadata once subscribed). `XcpMaster::set_transport_factory()`; `caneo_xcp_test --grpc host:port`
@@ -281,8 +309,8 @@ A CAN bus visualization and send tool written in C++23.
 - GUI: Trace signal context menu "Add guard..." creates a guard flow (`FlowsWindow::guard_template`)
 
 ## Flows (`src/flow/`) — block diagrams (config `flows:`), GUI only
-- GUI: `FlowsWindow` ("Flows", left dock) lists the live flows (run/stop, status, "x" = delete with confirmation, right-click on the name: open/duplicate/delete); a click opens the
-  flow in `FlowEditorWindow`. Debug view shows its own offline flows as tabs
+- GUI: `FlowsWindow` ("Flows" tab next to Graphs) shows the live flows as tiles (see below); a click shows the
+  flow's `FlowEditorWindow` in the same tab. Debug view shows its own offline flows as tabs
 - Control blocks (live): `slider` (value goes into the running flow at once via `FlowEngine::set_control`, no Apply; value is saved), `button`
   (1 for one step, not sent to CAN), `rs` (RS flip-flop S/R -> Q, !Q, `op` R|S = dominant), `switch` (a, b, ctrl -> ctrl>0.5 ? b : a). Offline: slider = const, button = 0
 - Extra blocks: `add`, `mul` (a * b), `sin` / `cos` (radians, or `degrees`), `gain` (in * gain), `integrator` ("1/s", forward Euler, start value = `offset`), `diff`, `compare`, `movavg`, `fft` (`math_block_step()`, shared by live + offline), `csv` (offline: N inputs -> table, "Export" writes `path`)
@@ -299,6 +327,11 @@ A CAN bus visualization and send tool written in C++23.
 - Navigation of every imnodes editor (`src/gui/ImNodesPan.hpp`, `ImNodesZoom`): wheel = zoom (emulated: window font scale + scaled ImGui/imnodes style + node
   positions; stored positions stay unscaled), right-drag / middle / Alt+left-drag = pan, Shift+wheel sideways, toolbar -/+/100%/Fit,
   Space = fit the whole diagram like Simulink (`want_fit()` + `fit(ids, canvas)`)
+- `FlowsWindow` ("Flows###flows_tab", tab next to Graphs; `Gui::render_flows()` docks it there once when the id has no ini
+  entry) = tiles (up to 4 per row by width: play/stop button top right, name, state, blocks via `FlowEditorWindow::block_label()`;
+  right-click open / run-stop / duplicate / delete; an unapplied new flow has its own tile) + big "+"; click = `editing_`: the
+  live `FlowEditorWindow` (owned by Gui as `flow_editor_`, no window of its own) is drawn inside via `render_contents()`; its
+  home button (`set_home()` -> `show_tiles()`) and Delete go back. `show_editor()` for New flow / Add guard
 - `FlowEditorWindow` — imnodes (fetched in `cmake/ImGui.cmake`), edits a working copy, "Apply" (re)starts the flow;
   right-click on the canvas adds blocks, Delete removes the selection, live values are shown at the ports
 
@@ -346,7 +379,13 @@ A CAN bus visualization and send tool written in C++23.
   (applies graphs/actions/gui live; channel changes need restart), `request_restart()` -> `run_gui` returns true -> `main` execs
 - `GuiStyle` — fonts (embedded Roboto/Cousine, see `cmake/EmbedFile.cmake`) rebuilt at `16px * scale`, style scaling, theme
 - Windows: `TraceContainerWindow`/`TraceWindow`, `GraphWindow` (ring buffer + min/max decimation, Live/Paused,
-  Auto-Y, Fit, Default), `SendWindow` (sends a frame directly; "Periodic as flow" creates a CAN Out flow), `FlowsWindow`,
+  Auto-Y, Fit, Default; no tabs: overview = 4 tiles per row (`render_tile`: name + signal names with axis, no plot) + big "+" tile,
+  click = `open_graph_` big view (`render_big`, toolbar + home button -> tiles); `request_add(SignalRef)` = pick mode on the
+  tiles (click tile -> axis popup, "+" = new graph with the signal), `membership()` / `key()` / `show_graph()` (opens big) for
+  the Trace buttons: graph button per signal, blue ">" once plotted (several graphs -> popup)), `SendWindow` (tab per channel = list: "Raw frame" row + DBC messages; a click replaces the list with that editor
+  (`IfaceData::open_raw` / `open_msg`, `render_header()` = title + home button / Esc -> list, no popup window); raw frame editor (hex ID, 29-bit,
+  CAN 2.0 / FD / FD+BRS, history) -> `AppState::send_raw()` -> `LocalCanSocket` / `SocketGrpc::send(id, data, fd, brs)`,
+  bit 31 of id = 29-bit; with a DBC also the messages: "Periodic as flow" creates a CAN Out flow), `FlowsWindow`,
   `SettingsWindow`, `ModelWindow`; `FileBrowser` is a small modal file dialog (call `render()` in the same ID scope as `open()`);
   every chosen file goes into `~/.config/caneo/recent_files` (`src/config/RecentFiles.*`), the dialog lists the matching ones as "Recent"
 

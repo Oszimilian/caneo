@@ -2,11 +2,14 @@
 
 #include "AppState.hpp"
 #include "FileBrowser.hpp"
+#include "ImNodesClipboard.hpp"
+#include "ImNodesInsert.hpp"
 #include "ImNodesPan.hpp"
 #include "Window.hpp"
 #include "flow/FlowEngine.hpp"
 
 #include <map>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -63,6 +66,10 @@ public:
     void set_eth(bool eth) { eth_ = eth; }
     void open_flow(std::size_t idx) { select(idx); }
     void start_new_flow() { new_flow(); }
+    // Home button (top right): back to the flow tiles (Flows window). No callback = no button.
+    void set_home(std::function<void()> fn) { home_fn_ = std::move(fn); }
+    // Label of a block type ("CAN In", "Lua", ...).
+    static const char* block_label(const std::string& type);
     int  current_flow() const { return has_edit_ ? edit_idx_ : -1; }   // index of the shown flow, -1 = none / unsaved
     // A flow was deleted elsewhere: forget it / shift the index.
     void flow_removed(std::size_t idx) {
@@ -86,6 +93,7 @@ private:
     bool dirty(const FlowSpec& applied) const;
 
     void render_toolbar(const std::vector<FlowInfo>& flows);
+    bool home_button();   // top right: back to the tiles (home_fn_)
     void render_canvas(const FlowInfo* info);
     void render_node(FlowNodeSpec& node, std::size_t node_idx, const FlowState::Values* live);
     void render_add_popup();
@@ -108,6 +116,8 @@ private:
     ImNodesEditorContext* editor_ = nullptr;   // own editor: CreateContext() only sets the default one on the *current* context
     std::string     theme_;
     ImNodesZoom     zoom_;
+    ImNodesInsert   ins_;   // drop a block onto a link
+    ImNodesClipboard<FlowNodeSpec, FlowLinkSpec> clip_;   // Ctrl+C / Ctrl+V
 
     FlowSpec    edit_;
     FlowSpec    applied_;
@@ -117,6 +127,7 @@ private:
     int         next_id_ = 1;
     bool        show_log_ = false;
     bool        compact_  = false;
+    std::function<void()> home_fn_;
 
     bool        open_add_popup_ = false;
     float       add_x_ = 0.0f, add_y_ = 0.0f;

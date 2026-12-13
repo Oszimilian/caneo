@@ -20,7 +20,7 @@ public:
 
     void start() override;
     void stop() override;
-    void send(uint64_t id, const std::vector<uint8_t>& data, bool fd = false) override;
+    void send(uint64_t id, const std::vector<uint8_t>& data, bool fd = false, bool brs = true) override;
 
     const std::string& interface() const { return interface_; }
 

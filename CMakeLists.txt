@@ -103,6 +103,7 @@ add_executable(caneo
     src/grpc/CanStreamServer.cpp
     src/grpc/RemoteLogControl.cpp
     src/grpc/RemoteInterfaces.cpp
+    src/setup/CanLink.cpp
     src/proto/ProtoLog.cpp
     src/proto/ProtoLogRegistry.cpp
     src/logger/LogController.cpp
@@ -158,6 +159,9 @@ if(CANEO_GUI)
         ${CANEO_FONTS_CPP}
     )
     target_link_libraries(caneo PRIVATE imgui implot imnodes)
+    add_executable(caneo_imnodes_test tests/imnodes_insert_test.cpp)
+    target_include_directories(caneo_imnodes_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(caneo_imnodes_test PRIVATE imgui imnodes)
     target_compile_definitions(caneo PRIVATE CANEO_HAS_GUI=1)
 else()
     target_compile_definitions(caneo PRIVATE CANEO_HAS_GUI=0)
@@ -232,6 +236,9 @@ endif()
 option(CANEO_BUILD_TESTS "Build caneo_config_test" ON)
 if(CANEO_BUILD_TESTS)
     enable_testing()
+    if(CANEO_GUI)
+        add_test(NAME imnodes_insert COMMAND caneo_imnodes_test)
+    endif()
     add_executable(caneo_config_test tests/config_roundtrip.cpp src/config/Config.cpp src/config/Pipeline.cpp)
     target_include_directories(caneo_config_test PRIVATE src)
     target_link_libraries(caneo_config_test PRIVATE yaml-cpp::yaml-cpp)
@@ -248,6 +255,11 @@ if(CANEO_BUILD_TESTS)
     add_test(NAME config_roundtrip_pcan
              COMMAND caneo_config_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pcan.yaml
                                        ${CMAKE_CURRENT_BINARY_DIR}/roundtrip_pcan.yaml
+             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+
+    add_test(NAME config_roundtrip_switch
+             COMMAND caneo_config_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/switch.yaml
+                                       ${CMAKE_CURRENT_BINARY_DIR}/roundtrip_switch.yaml
              WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 
     add_test(NAME config_roundtrip_eth
@@ -267,6 +279,7 @@ if(CANEO_BUILD_TESTS)
     # XCP: ELF reader self-check + a command line master for manual tests against a slave (scripts/xcp_sim.py)
     add_executable(caneo_xcp_test tests/xcp_test.cpp src/xcp/A2lReader.cpp src/xcp/ElfReader.cpp ${CANEO_XCP_CAN_SOURCES}
                    src/xcp/XcpGrpcTransport.cpp src/xcp/XcpMaster.cpp src/xcp/Firmware.cpp src/grpc/RemoteInterfaces.cpp
+                   src/setup/CanLink.cpp
                    src/xcp/XcpPcanTransport.cpp src/pcan/PcanChannel.cpp src/pcan/PcanNames.cpp
                    src/xcp/XcpVectorTransport.cpp src/vector/VectorChannel.cpp src/vector/VectorNames.cpp
                    src/setup/BitTiming.cpp src/socket/BusStatus.cpp

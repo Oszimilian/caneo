@@ -3,9 +3,12 @@
 #include "Window.hpp"
 #include "config/Config.hpp"
 
+#include <imgui.h>
+
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -48,6 +51,26 @@ public:
                       std::optional<double> cfg_y_min = {},
                       std::optional<double> cfg_y_max = {});
     std::vector<std::string> graph_names() const;
+
+    // A signal to plot (Trace window buttons).
+    struct SignalRef {
+        std::string interface;
+        uint32_t    msg_id = 0;
+        std::string msg_name;
+        std::string signal_name;
+        double      y_min = 0.0, y_max = 0.0;
+    };
+    // Graph button in the Trace: the window comes to the front with the tiles ("pick" mode) - a click on a tile
+    // asks for the Y axis, the big "+" makes a new tile graph with the signal.
+    void request_add(SignalRef ref);
+    // Which graphs show which signal: key() -> graph indices (one snapshot per frame for the Trace buttons).
+    static std::string key(const std::string& interface, const std::string& msg_name, const std::string& signal_name)
+    {
+        return interface + '\x1f' + msg_name + '\x1f' + signal_name;
+    }
+    std::map<std::string, std::vector<size_t>> membership() const;
+    // Brings the window to the front and shows graph `idx` big.
+    void show_graph(size_t idx);
 
     // Removes all graphs (used when a config is loaded).
     void clear();
@@ -118,7 +141,12 @@ private:
 
     size_t add_graph_unlocked(std::string name, double window_s, bool auto_y);
     void render_toolbar(GraphTab& tab);
-    void render_plot(size_t ti, GraphTab& tab);
+    void render_plot(size_t ti, GraphTab& tab, bool inputs = true);
+    void render_tile(size_t ti, GraphTab& tab, ImVec2 size);   // overview tile (preview, click = open)
+    void render_big(size_t ti, GraphTab& tab);                 // one graph big + home button
+    void graph_menu(size_t ti, GraphTab& tab);                 // rename / clear / delete
+    bool render_plus_tile(ImVec2 size);   // true = clicked
+    std::optional<std::pair<size_t, int>> render_pick_popup();   // (graph, Y axis) once chosen
     void render_series_popup();
     void reset_view(GraphTab& tab);
     void fit_all(GraphTab& tab);
@@ -131,7 +159,17 @@ private:
     std::optional<PendingSeriesCtx>        pending_series_ctx_;
     bool                                   open_series_ctx_ = false;
 
-    // Tab context menu (rename / delete)
+    // pick mode (request_add) and "show graph"
+    std::optional<size_t>                  open_graph_;        // big view of this graph, empty = tiles
+    std::optional<SignalRef>               pick_;
+    std::optional<size_t>                  pick_graph_;        // graph clicked in pick mode -> axis popup
+    bool                                   open_pick_popup_ = false;
+    bool                                   focus_ = false;     // bring the window to the front next frame
+    std::optional<size_t>                  scroll_to_;
+    std::optional<size_t>                  flash_graph_;
+    std::chrono::steady_clock::time_point  flash_until_{};
+
+    // Tile context menu (rename / delete)
     std::optional<size_t>                  rename_idx_;
     char                                   rename_buf_[128] = {};
     std::optional<size_t>                  delete_idx_;

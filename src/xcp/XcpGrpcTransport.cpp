@@ -35,7 +35,8 @@ XcpGrpcTransport::XcpGrpcTransport(std::string interface, std::string address, s
         throw std::runtime_error(std::format("XCP: {} has no channel {}", address_, remote_));
     if (it->state != "up" && it->state != "unknown")
         throw std::runtime_error(std::format("XCP: channel {} on {} is {}", remote_, address_, it->state));
-    fd_ = fd_ || it->fd;
+    fd_   = fd_ || it->fd;
+    link_ = it->link;
 
     channel_    = grpc::CreateChannel(address_, grpc::InsecureChannelCredentials());
     stub_       = caneo::CanStream::NewStub(channel_);
@@ -116,7 +117,7 @@ void XcpGrpcTransport::send(std::span<const uint8_t> packet)
     frame.set_dlc(static_cast<uint32_t>(len));
     frame.set_data(std::move(data));
     frame.set_fd(fd_);
-    frame.set_brs(fd_);
+    frame.set_brs(fd_ && brs_);
 
     grpc::ClientContext ctx;
     ctx.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(1));
@@ -139,6 +140,16 @@ std::optional<std::vector<uint8_t>> XcpGrpcTransport::receive(std::chrono::micro
     }
     if (!error_.empty()) throw std::runtime_error(error_);
     return std::nullopt;
+}
+
+std::string XcpGrpcTransport::link_report() const
+{
+    auto list = list_remote_interfaces(address_, 1000);
+    if (list)
+        if (const auto it = std::ranges::find(list->interfaces, remote_, &RemoteInterface::name); it != list->interfaces.end())
+            return std::format("{} on {}: {}", remote_, list->host.empty() ? address_ : list->host,
+                               it->link.empty() ? std::format("{} (server reports no bit timing - old caneo there?)", it->state) : it->link);
+    return link_.empty() ? std::string{} : remote_ + ": " + link_ + " (at connect)";
 }
 
 std::ostream& operator<<(std::ostream& os, const XcpGrpcTransport& t)

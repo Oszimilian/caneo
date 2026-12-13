@@ -75,6 +75,16 @@ bool run_gui(AppConfig& app)
     AppState app_state(app.config, app.config_path, model_cache, flow_engine);
     EthRuntime eth_runtime(io);   // ETH mode: UDP + protobuf pipeline, started once the asio thread runs
     app_state.set_eth_runtime(&eth_runtime);
+    // raw frames of the Send window (FD / BRS / 29-bit chosen there), also via the asio thread
+    app_state.set_raw_send_fn([&io, &socket_map, &grpc_socket_map](const std::string& iface, uint64_t id,
+                                                                    const std::vector<uint8_t>& data, bool fd, bool brs) {
+        boost::asio::post(io, [&socket_map, &grpc_socket_map, iface, id, data, fd, brs] {
+            if (auto it = grpc_socket_map.find(iface); it != grpc_socket_map.end())
+                it->second->send(id, data, fd, brs);
+            else if (auto it = socket_map.find(iface); it != socket_map.end())
+                it->second->send(id, data, fd, brs);
+        });
+    });
     // the Send window sends from the GUI thread: hand the frame to the asio thread
     app_state.set_send_fn([&io, send_fn](const std::string& iface, uint64_t id, const std::vector<uint8_t>& data) {
         boost::asio::post(io, [send_fn, iface, id, data] { send_fn(iface, id, data); });
@@ -149,8 +159,8 @@ bool run_gui(AppConfig& app)
     if (app.grpc_server) {
         grpc_server = std::make_unique<CanStreamServer>(app.grpc_port);
         grpc_server->set_send_fn(send_fn);
-        grpc_server->set_fd_send_fn([&socket_map](const std::string& iface, uint64_t id, const std::vector<uint8_t>& data) {
-            if (auto it = socket_map.find(iface); it != socket_map.end()) it->second->send(id, data, true);
+        grpc_server->set_fd_send_fn([&socket_map](const std::string& iface, uint64_t id, const std::vector<uint8_t>& data, bool brs) {
+            if (auto it = socket_map.find(iface); it != socket_map.end()) it->second->send(id, data, true, brs);
         });
         grpc_server->set_interfaces(app.config.interfaces);
     }
@@ -247,12 +257,25 @@ bool run_gui(AppConfig& app)
                 return {false, "Interface setup failed: " + err};
             for (const auto& w : warnings) std::println(stderr, "Warning: {}", w);
         }
+        // remote channels with a Baudrate block: the server applies the bit timing (before the sockets subscribe).
+        // The running setup may carry newer remote bit timing than the start-up config (edited without a restart).
+        for (auto& ic : app.config.interfaces)
+            if (const auto& run = app_state.running().interfaces; ic.is_remote())
+                if (auto it = std::ranges::find(run, ic.name, &InterfaceConfig::name); it != run.end()) ic.copy_timing(*it);
+        std::vector<std::string> remote_errors;
+        std::vector<std::string> remote_lines = configure_remote_channels(app.config.interfaces, remote_errors);
+        for (const auto& line : remote_lines) std::println("Remote: {}", line);
         auto errors = on_io(open_sockets);
+        errors.insert(errors.begin(), remote_errors.begin(), remote_errors.end());
         if (app.config.interfaces.empty())
             return {false, "No channels: connect devices to a Live or Log block in the Inputs window"};
         const bool any = !sockets.empty();
-        if (errors.empty())
-            return {any, any ? "Channels started" : "No channel could be opened"};
+        if (errors.empty()) {
+            std::string msg = any ? "Channels started" : "No channel could be opened";
+            for (std::size_t i = 0; i < remote_lines.size(); ++i)   // what the server set
+                msg += (i ? "; " : " - remote: ") + remote_lines[i];
+            return {any, msg};
+        }
         std::string msg = "Problems with the configured channels:";
         for (const auto& e : errors) msg += "\n  " + e;
         return {any, msg};

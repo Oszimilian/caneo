@@ -15,6 +15,12 @@ std::vector<std::string> plan_setup(const Config& cfg, std::vector<std::string>*
 // else sudo; nothing when already root. Returns an error text, empty on success.
 std::string run_privileged(const std::vector<std::string>& commands, bool graphical);
 
+// Commands that give the real CAN interface `iface` the bit timing of its config (bit rate, sample points, data
+// bit rate, ISO / non-ISO FD): nothing if `ip -details` shows it already runs with it and is up, else
+// down -> ip link set <name> type can ... -> up. `warnings` gets problems (missing interface, no bit rate set).
+std::vector<std::string> plan_link(const InterfaceConfig& iface, std::vector<std::string>* warnings = nullptr);
+// Runs the commands without sudo / pkexec (caneo has CAP_NET_ADMIN, e.g. the Pi service). Error text, empty = ok.
+std::string run_direct(const std::vector<std::string>& commands);
 // plan_setup() + run_privileged() for the CLI modes. Throws std::runtime_error if it fails.
 void setup_interfaces(const Config& cfg);
 

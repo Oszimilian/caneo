@@ -13,45 +13,35 @@ logging:
   min_interval_ms: 0
   flush_s: 10
 interfaces:
-  pican0:
-    dbc: /home/maximilian/Git/fse_datenbasen_2713/can3.dbc
-    log: false
-    grpc: 192.168.10.75:50051
-    remote: can0
   pican1:
     dbc: /home/maximilian/Git/fse_datenbasen_2713/can4.dbc
+    baudrate: 1000000
     log: false
     grpc: 192.168.10.75:50051
     remote: can1
   pican2:
     dbc: ""
+    baudrate: 1000000
+    fd: true
+    data_baudrate: 1000000
     live: false
     log: false
     grpc: 192.168.10.75:50051
     remote: can2
-  can6:
-    dbc: ""
-    baudrate: 500000
-    fd: true
-    data_baudrate: 2000000
-    virtual: true
-    live: false
+  can7:
+    dbc: /home/maximilian/Git/fse_datenbasen_2713/can3.dbc
+    baudrate: 1000000
+    sample_point: 0.84999999999999998
     log: false
 pipeline:
   nodes:
     - id: 15
       type: grpc_socketcan
-      x: 73.3910522
-      y: 154.996658
+      x: -514.669006
+      y: 221.546661
       address: 192.168.10.75:50051
       prefix: pi
       channels: [can0, can1, can2, can3]
-    - id: 16
-      type: baudrate
-      x: 572.681641
-      y: 393.14328
-      baudrate: 1000000
-      virtual: false
     - id: 17
       type: baudrate
       x: 597.755981
@@ -60,12 +50,12 @@ pipeline:
       virtual: false
     - id: 18
       type: baudrate
-      x: 595.595032
-      y: 874.859009
+      x: 597.833191
+      y: 867.025513
       baudrate: 1000000
       virtual: false
       fd: true
-      data_baudrate: 5000000
+      data_baudrate: 1000000
     - id: 19
       type: decode
       x: 1026.1814
@@ -96,38 +86,61 @@ pipeline:
       pad: false
     - id: 26
       type: virtual_socketcan
-      x: 29.0279045
-      y: 1247.15918
+      x: -390.842194
+      y: 1250.78906
       channels: [can6]
-    - id: 27
+    - id: 29
+      type: switch
+      x: 136.26001
+      y: 271.929932
+      inputs: 2
+      outputs: 1
+      active_in: 1
+      active_out: 0
+    - id: 30
+      type: switch
+      x: 138.680008
+      y: 507.880005
+      inputs: 2
+      outputs: 1
+      active_in: 0
+      active_out: 0
+    - id: 31
+      type: switch
+      x: 136.260025
+      y: 748.669983
+      inputs: 2
+      outputs: 1
+      active_in: 0
+      active_out: 0
+    - id: 32
+      type: hw_socketcan
+      x: -606.680054
+      y: 780.129944
+      device: usb:0c72:0011:@3-3.2.1.1.3
+      channels: [can7, can8]
+    - id: 33
       type: baudrate
-      x: 581.247681
-      y: 1254.73401
-      baudrate: 500000
+      x: 619
+      y: 338.999969
+      baudrate: 1000000
       virtual: false
-      fd: true
-      data_baudrate: 2000000
-    - id: 28
-      type: xcp
-      name: ECU 3
-      x: 1042.19836
-      y: 1244.52246
-      tx_id: 0x7e0
-      rx_id: 0x7e1
-      addr_ext: 0
-      timeout_ms: 100
-      pad: false
+      sample_point: 0.84999999999999998
   links:
-    - [15, 0, 16, 0]
-    - [15, 1, 17, 0]
-    - [15, 2, 18, 0]
-    - [16, 0, 19, 0]
     - [17, 0, 21, 0]
     - [19, 0, 24, 0]
     - [21, 0, 23, 0]
     - [18, 0, 25, 0]
-    - [26, 0, 27, 0]
-    - [27, 0, 28, 0]
+    - [30, 0, 17, 0]
+    - [26, 0, 31, 1]
+    - [15, 2, 31, 0]
+    - [15, 0, 29, 0]
+    - [15, 1, 30, 0]
+    - [32, 0, 29, 1]
+    - [32, 1, 30, 1]
+    - [29, 0, 33, 0]
+    - [33, 0, 19, 0]
+    - [31, 0, 18, 0]
 graphs:
   - name: Federweg
     window_s: 30
@@ -178,6 +191,21 @@ graphs:
         msg: RFC4800_LWS
         signal: LWS_Sensor
         y_axis: 1
+  - name: Graph 4
+    window_s: 30
+    auto_y: true
+    signals:
+      []
+  - name: Graph 5
+    window_s: 30
+    auto_y: true
+    signals:
+      - interface: pican0
+        msg: SS_ELMO_TARGET
+        signal: SS_ELMO_TARGET_LWS
+      - interface: pican0
+        msg: Air_Pressure_rear
+        signal: Pressure
 dbc_history:
   - /home/maximilian/Git/fse_datenbasen_2713/can3.dbc
 debug_history:
@@ -279,39 +307,42 @@ eth:
 flows:
   - name: flow 1
     enabled: true
-    step_ms: 10
+    step_ms: 2
     nodes:
-      - id: 1
-        type: udp_out
-        name: MotorCmd
-        x: 620.999939
-        y: 316.999969
-        interface: eth/out1
-        msg: MotorCmd
-        signals: [id, speed_rpm, enable]
-        period_ms: 10
-        sig_values: [0, 0, 0]
-      - id: 3
+      - id: 7
+        type: can_out
+        name: Cell_Temp_Info
+        x: 977
+        y: 540
+        interface: pican1
+        msg: Cell_Temp_Info
+        signals: [Max_Cell_Temp]
+        period_ms: 2
+        sig_values: [0]
+      - id: 8
         type: generator
-        name: Generator 3
-        x: 71.0000076
-        y: 472.999969
+        name: Generator 8
+        x: 240
+        y: 635
         wave: sin
-        amplitude: 100
+        amplitude: 50
         offset: 50
-        frequency: 2
+        frequency: 1
         phase: 0
         duty: 0.5
-      - id: 4
-        type: const
-        name: Const 4
-        x: 131
-        y: 251.000015
-        offset: 1
+      - id: 9
+        type: can_out
+        name: Air_Pressure_rear
+        x: 991
+        y: 1030
+        interface: pican0
+        msg: Air_Pressure_rear
+        signals: [Pressure]
+        period_ms: 2
+        sig_values: [0]
     links:
-      - [3, 0, 1, 1]
-      - [4, 0, 1, 0]
-      - [4, 0, 1, 2]
+      - [8, 0, 7, 0]
+      - [8, 0, 9, 0]
 debug_flows:
   - name: flow 1
     enabled: true
@@ -577,12 +608,3 @@ debug_flows:
       - [27, 0, 26, 10]
       - [28, 0, 26, 11]
       - [33, 0, 26, 12]
-xcp:
-  target: ECU 2
-  elf: ""
-  poll_ms: 50
-  measure:
-    []
-  plots:
-    []
-  firmware: /home/maximilian/MABY/REALTIME/_BUILD/am263p4/maby.mcelf

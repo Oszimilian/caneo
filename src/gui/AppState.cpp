@@ -3,6 +3,7 @@
 #include "config/RecentConfigs.hpp"
 #include "flow/Legacy.hpp"
 
+#include <algorithm>
 #include <ctime>
 
 #include "GraphPreset.hpp"
@@ -175,4 +176,24 @@ void AppState::autosave_tick(double now)
     } catch (const std::exception& e) {
         set_status(std::format("Auto-save failed: {}", e.what()), true);
     }
+}
+
+std::vector<InterfaceConfig> AppState::remote_timing_changes() const
+{
+    std::vector<InterfaceConfig> out;
+    for (const auto& want : config_.interfaces) {
+        if (!want.is_remote()) continue;
+        const auto it = std::ranges::find(running_.interfaces, want.name, &InterfaceConfig::name);
+        if (it != running_.interfaces.end() && it->is_remote() && it->grpc == want.grpc && it->remote == want.remote &&
+            !it->same_timing(want))
+            out.push_back(want);
+    }
+    return out;
+}
+
+void AppState::adopt_remote_timing(const std::vector<InterfaceConfig>& changed)
+{
+    for (const auto& c : changed)
+        if (auto it = std::ranges::find(running_.interfaces, c.name, &InterfaceConfig::name); it != running_.interfaces.end())
+            it->copy_timing(c);
 }

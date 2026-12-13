@@ -37,6 +37,34 @@ message InterfaceInfo {
   uint32 data_bitrate  = 3;  // CAN FD data phase, 0 = not set
   bool   fd            = 4;
   string state         = 5;  // operstate of the interface ("up", "down", "missing")
+  // What the controller really runs (SocketCAN: ip -details); bitrate / data_bitrate / fd above are then these too.
+  string link              = 6;   // one-line summary, empty = not readable (PCAN, Vector, old server)
+  double sample_point      = 7;   // 0.85 = 85 %, 0 = unknown
+  double data_sample_point = 8;
+  bool   fd_non_iso        = 9;
+  string can_state         = 10;  // ERROR-ACTIVE, ERROR-PASSIVE, BUS-OFF, ...
+  int32  tx_errors         = 11;  // berr-counter, -1 = unknown
+  int32  rx_errors         = 12;
+  uint32 clock             = 13;  // CAN controller clock in Hz
+}
+
+// Bit timing of a server channel (the client's Baudrate block). The server reconfigures the interface only if it
+// differs (down, ip link set ... type can ..., up); open sockets stay bound.
+message ConfigureRequest {
+  string interface         = 1;
+  uint32 bitrate           = 2;
+  bool   fd                = 3;
+  uint32 data_bitrate      = 4;
+  double sample_point      = 5;  // 0 = driver default
+  double data_sample_point = 6;
+  bool   fd_non_iso        = 7;
+}
+
+message ConfigureResult {
+  bool   ok      = 1;
+  string error   = 2;
+  bool   changed = 3;  // the interface was reconfigured
+  string link    = 4;  // what it runs now (summary)
 }
 
 // Reset HW: channels down + up (CAN controller restart, clears bus-off / error counters).
@@ -67,4 +95,5 @@ service CanStream {
   rpc GetLogStatus(LogControlRequest) returns (LogStatus);
   rpc ListInterfaces(ListInterfacesRequest) returns (InterfaceList);
   rpc ResetInterfaces(ResetRequest) returns (ResetResult);
+  rpc ConfigureInterface(ConfigureRequest) returns (ConfigureResult);
 }

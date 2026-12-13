@@ -24,6 +24,7 @@ public:
     void send(std::span<const uint8_t> packet) override;
     std::optional<std::vector<uint8_t>> receive(std::chrono::microseconds timeout) override;
     std::string tx_report() const override;
+    std::string link_report() const override;
 
     friend std::ostream& operator<<(std::ostream& os, const XcpCanTransport& t);
 

@@ -48,6 +48,17 @@ int main(int argc, char* argv[])
     for (std::size_t i = 0; i < a.interfaces.size() && i < b.interfaces.size(); ++i)
         check(a.interfaces[i].actions == b.interfaces[i].actions,
               std::format("actions of {}", a.interfaces[i].name));
+    // switch.yaml: only the active switch paths are derived
+    if (std::string(argv[1]).ends_with("switch.yaml")) {
+        check(a.interfaces.size() == 1 && a.interfaces[0].name == "can5", std::format("switch: {} channel(s)", a.interfaces.size()));
+        if (!a.interfaces.empty()) {
+            const auto& ic = a.interfaces[0];
+            check(ic.baudrate == 1'000'000 && ic.dbc == "b.dbc" && ic.live && !ic.log,
+                  std::format("switch: can5 baud {} dbc {} live {} log {}", ic.baudrate, ic.dbc, ic.live, ic.log));
+        }
+        check(a.xcp_targets.size() == 1 && a.xcp_targets[0].interface == "can5" && a.xcp_targets[0].baudrate == 1'000'000,
+              "switch: XCP target on can5");
+    }
     // adapter channels (PCAN-Basic / Vector XL) are derived with their flag, XCP targets on them too
     for (const auto& n : a.pipeline.nodes) {
         if (n.type != "pcan" && n.type != "vector") continue;

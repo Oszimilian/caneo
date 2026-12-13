@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <filesystem>
 #include <format>
+#include <cmath>
+#include <optional>
 #include <imgui.h>
 #include <imgui_stdlib.h>
 #include <imnodes.h>
@@ -535,7 +537,21 @@ void FlowEditorWindow::render_contents()
     if (has_edit_ && edit_idx_ >= static_cast<int>(flows.size()) && edit_idx_ >= 0 && flows.empty())
         has_edit_ = false;
 
-    render_toolbar(flows);
+    if (!compact_ && home_fn_) {
+        // home button fixed at the top right, the toolbar gets the rest (clipped, never pushes it out)
+        const float  bw    = ImGui::GetFrameHeight() * 1.3f;
+        const ImVec2 start = ImGui::GetCursorPos();
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - bw);
+        home_button();
+        ImGui::SetCursorPos(start);
+        ImGui::BeginChild("##flow_toolbar", ImVec2(ImGui::GetContentRegionAvail().x - bw - ImGui::GetStyle().ItemSpacing.x,
+                                                   ImGui::GetFrameHeight()),
+                          ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        render_toolbar(flows);
+        ImGui::EndChild();
+    } else {
+        render_toolbar(flows);
+    }
     if (has_edit_) {
         const FlowInfo* info = edit_idx_ >= 0 && edit_idx_ < static_cast<int>(flows.size())
                                    ? &flows[static_cast<std::size_t>(edit_idx_)] : nullptr;
@@ -605,6 +621,7 @@ void FlowEditorWindow::render_toolbar(const std::vector<FlowInfo>& flows)
                 backend_->remove(info->idx);
                 has_edit_ = false;
                 edit_idx_ = -1;
+                if (home_fn_) home_fn_();   // embedded in the Flows tab: back to the tiles
             }
         }
         const std::string err = info->state->log.error();
@@ -621,6 +638,24 @@ void FlowEditorWindow::render_toolbar(const std::vector<FlowInfo>& flows)
     ImGui::SameLine();
     ImGui::Checkbox("Log", &show_log_);
 }
+
+bool FlowEditorWindow::home_button()
+{
+    const float h = ImGui::GetFrameHeight(), bw = h * 1.3f;
+    const bool clicked = ImGui::Button("##home", ImVec2(bw, h));
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    const ImU32  c = ImGui::GetColorU32(ImGuiCol_Text);
+    const float  w = b.x - a.x, hh = b.y - a.y;
+    const ImVec2 roof[] = {ImVec2(a.x + w * 0.2f, a.y + hh * 0.5f), ImVec2(a.x + w * 0.5f, a.y + hh * 0.18f),
+                           ImVec2(a.x + w * 0.8f, a.y + hh * 0.5f)};
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddPolyline(roof, 3, c, 0, 2.0f);
+    dl->AddRect(ImVec2(a.x + w * 0.3f, a.y + hh * 0.48f), ImVec2(a.x + w * 0.7f, a.y + hh * 0.82f), c, 0, 0, 2.0f);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("All flows (tiles in the Flows window)");
+    if (clicked && home_fn_) home_fn_();
+    return clicked;
+}
+
 
 void FlowEditorWindow::render_canvas(const FlowInfo* info)
 {
@@ -639,6 +674,7 @@ void FlowEditorWindow::render_canvas(const FlowInfo* info)
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const ImVec2 canvas = ImGui::GetContentRegionAvail();
     zoom_.begin();
+    ins_.begin_frame();
     ImNodes::BeginNodeEditor();
     zoom_.inside();
 
@@ -652,7 +688,10 @@ void FlowEditorWindow::render_canvas(const FlowInfo* info)
 
     for (std::size_t i = 0; i < edit_.links.size(); ++i) {
         const auto& l = edit_.links[i];
+        const bool hl = ins_.highlighted(i);   // a block is dragged over this link
+        if (hl) ImNodes::PushColorStyle(ImNodesCol_Link, IM_COL32(40, 150, 220, 255));
         ImNodes::Link(static_cast<int>(i), attr_id(l.from_node, true, l.from_port), attr_id(l.to_node, false, l.to_port));
+        if (hl) ImNodes::PopColorStyle();
     }
 
     const bool hovered = ImNodes::IsEditorHovered();
@@ -678,6 +717,35 @@ void FlowEditorWindow::render_canvas(const FlowInfo* info)
     }
     if (zoom_.changed) positions_dirty_ = true;
 
+    const auto can_insert = [&](int id, std::size_t) {
+        const auto it = std::ranges::find(edit_.nodes, id, &FlowNodeSpec::id);
+        return it != edit_.nodes.end() && flow_in_ports(*it) > 0 && flow_out_ports(*it) > 0 &&
+               !ImNodesInsert::has_links(edit_.links, id);
+    };
+    const auto name_of = [&](int id) {
+        const auto it = std::ranges::find(edit_.nodes, id, &FlowNodeSpec::id);
+        return it == edit_.nodes.end() ? std::string("?") : it->name.empty() ? std::string(block_type_info(it->type).label) : it->name;
+    };
+    {   // drop a block onto a link -> offer to insert it there
+        std::vector<ImNodesInsert::Link> il;
+        for (const auto& l : edit_.links)
+            il.push_back({l.from_node, attr_id(l.from_node, true, l.from_port), l.to_node, attr_id(l.to_node, false, l.to_port)});
+        // drag a block's free pin near a matching pin of another block -> connect (inputs take one source)
+        const ImNodesInsert::Snap snap{
+            [&](int, int in_attr) {
+                return std::ranges::none_of(edit_.links, [&](const FlowLinkSpec& l) {
+                    return l.to_node == attr_node(in_attr) && l.to_port == attr_port(in_attr);
+                });
+            }};
+        ins_.update(il, can_insert, &snap);
+    }
+    if (const auto done = ins_.popup(name_of)) ImNodesInsert::insert_into(edit_.links, done->second, done->first);
+    if (const auto made = ins_.take_snap()) {   // released next to a matching pin
+        const FlowLinkSpec l{attr_node(made->first), attr_port(made->first), attr_node(made->second), attr_port(made->second)};
+        if (std::ranges::none_of(edit_.links, [&](const FlowLinkSpec& o) { return o.to_node == l.to_node && o.to_port == l.to_port; }))
+            edit_.links.push_back(l);
+    }
+
     // new link: normalise to output -> input; an input has one source
     int a = 0, b = 0;
     if (ImNodes::IsLinkCreated(&a, &b)) {
@@ -687,6 +755,27 @@ void FlowEditorWindow::render_canvas(const FlowInfo* info)
             std::erase_if(edit_.links, [&](const FlowLinkSpec& o) { return o.to_node == l.to_node && o.to_port == l.to_port; });
             edit_.links.push_back(l);
         }
+    }
+
+    // Ctrl+C / Ctrl+V: copy the selected blocks (with the links between them), paste at the mouse; the
+    // clipboard stays when another flow is opened, so blocks can be moved between flows
+    clip_.select_pasted(edit_.nodes);
+    if (clip_.want_copy()) clip_.copy_selected(edit_.nodes, edit_.links);
+    if (clip_.want_paste()) {
+        std::optional<ImVec2> at;
+        if (hovered) {
+            const ImVec2 pan = ImNodes::EditorContextGetPanning();
+            const ImVec2 mp  = ImGui::GetMousePos();
+            at = ImVec2((mp.x - origin.x - pan.x) / zoom_.zoom, (mp.y - origin.y - pan.y) / zoom_.zoom);
+        }
+        clip_.paste(edit_.nodes, edit_.links, next_id_, at,
+            [&](FlowNodeSpec& n, const FlowNodeSpec&) {   // names are series / log keys (scope, slider ...)
+                n.name = decltype(clip_)::unique_name(n.name, [&](const std::string& c) {
+                    return std::ranges::contains(edit_.nodes, c, &FlowNodeSpec::name);
+                });
+            },
+            [](const FlowLinkSpec&) { return true; });
+        positions_dirty_ = true;
     }
 
     // Delete / Backspace removes the selection
@@ -818,7 +907,7 @@ void FlowEditorWindow::render_node(FlowNodeSpec& node, std::size_t idx, const Fl
     ImNodes::PushColorStyle(ImNodesCol_TitleBar, ti.color);
     ImNodes::PushColorStyle(ImNodesCol_TitleBarHovered, ti.color + IM_COL32(25, 25, 25, 0));
     ImNodes::PushColorStyle(ImNodesCol_TitleBarSelected, ti.color + IM_COL32(25, 25, 25, 0));
-    ImNodes::BeginNode(node.id);
+    ins_.begin_node(node.id);
     ImGui::PushID(node.id);
 
     ImNodes::BeginNodeTitleBar();
@@ -826,6 +915,7 @@ void FlowEditorWindow::render_node(FlowNodeSpec& node, std::size_t idx, const Fl
                                ? std::format("{}: {}", ti.label, node.msg.empty() ? "?" : node.msg).c_str()
                                : node.type == "scope" ? ti.label : node.name.c_str());
     ImNodes::EndNodeTitleBar();
+    ins_.node_button(node.id);
 
     if (node.type == "can_in" || node.type == "can_out") {
         const auto ifaces = backend_->interfaces();
@@ -1095,21 +1185,21 @@ void FlowEditorWindow::render_node(FlowNodeSpec& node, std::size_t idx, const Fl
         return out ? "y" : "u";
     };
     for (int p = 0; p < n_in; ++p) {
-        ImNodes::BeginInputAttribute(attr_id(node.id, false, p));
+        ins_.begin_in(attr_id(node.id, false, p));
         if (live && idx < live->in.size() && p < static_cast<int>(live->in[idx].size()))
             ImGui::Text("%s  %.5g", port_name(p, false).c_str(), live->in[idx][static_cast<std::size_t>(p)]);
         else
             ImGui::TextUnformatted(port_name(p, false).c_str());
-        ImNodes::EndInputAttribute();
+        ins_.end_in();
     }
     for (int p = 0; p < n_out; ++p) {
-        ImNodes::BeginOutputAttribute(attr_id(node.id, true, p));
+        ins_.begin_out(attr_id(node.id, true, p));
         const std::string label = port_name(p, true);
         if (live && idx < live->out.size() && p < static_cast<int>(live->out[idx].size()))
             ImGui::Text("%.5g  %s", live->out[idx][static_cast<std::size_t>(p)], label.c_str());
         else
             ImGui::TextUnformatted(label.c_str());
-        ImNodes::EndOutputAttribute();
+        ins_.end_out();
     }
 
     ImGui::PopID();
@@ -1117,4 +1207,9 @@ void FlowEditorWindow::render_node(FlowNodeSpec& node, std::size_t idx, const Fl
     ImNodes::PopColorStyle();
     ImNodes::PopColorStyle();
     ImNodes::PopColorStyle();
+}
+
+const char* FlowEditorWindow::block_label(const std::string& type)
+{
+    return block_type_info(type).label;
 }

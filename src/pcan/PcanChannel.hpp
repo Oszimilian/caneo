@@ -80,7 +80,7 @@ public:
 
     // More than 8 bytes or fd = true -> CAN FD frame with BRS (padded to a valid length), if the channel is FD.
     // Returns an error text, empty on success.
-    std::string send(uint32_t id, const std::vector<uint8_t>& data, bool fd = false);
+    std::string send(uint32_t id, const std::vector<uint8_t>& data, bool fd = false, bool brs = true);
 
     // "Reset HW": uninitialise and initialise again (restarts the controller, e.g. after bus off).
     // Bus state and error frames go to bus::report_* (socket/BusStatus.hpp) under the channel name.

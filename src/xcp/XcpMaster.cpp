@@ -465,6 +465,11 @@ void XcpMaster::do_connect()
     } else {
         transport_ = std::make_unique<XcpCanTransport>(target_.interface, target_.tx_id, target_.rx_id, target_.fd, target_.pad);
     }
+    transport_->set_brs(target_.brs);
+    // what goes on the bus and what the controller really runs - the first thing to compare with the ECU's setting
+    message(std::format("connecting: {}", transport_->describe()));
+    std::string link = transport_->link_report();
+    if (!link.empty()) message("channel: " + link);
     t0_ = rate_t_ = std::chrono::steady_clock::now();
     next_poll_   = t0_;
     ts_anchored_ = false;
@@ -480,15 +485,27 @@ void XcpMaster::do_connect()
     }
     std::vector<uint8_t> res;
     try {
-        res = command({CC_CONNECT, 0x00});
+        try {
+            res = command({CC_CONNECT, 0x00});
+        } catch (const XcpTimeout&) {
+            // Some slaves only accept a CONNECT of exactly 2 bytes (XCPlite with XCP_ENABLE_PROTOCOL_LAYER_ETH):
+            // try once more without padding before giving up.
+            if (!transport_->pad()) throw;
+            transport_->set_pad(false);
+            res = command({CC_CONNECT, 0x00});
+            message("no response to a padded CONNECT - padding switched off (uncheck 'pad frames' in the XCP block)");
+        }
     } catch (const XcpTimeout&) {
-        // Some slaves only accept a CONNECT of exactly 2 bytes (XCPlite with XCP_ENABLE_PROTOCOL_LAYER_ETH):
-        // try once more without padding before giving up.
-        if (!transport_->pad()) throw;
-        transport_->set_pad(false);
-        res = command({CC_CONNECT, 0x00});
-        message("no response to a padded CONNECT - padding switched off (uncheck 'pad frames' in the XCP block)");
+        // say how it was sent and what the bus looks like now (error counters after the attempt)
+        std::string why = std::format("CONNECT: no response - sent {}", transport_->frame_info(2));
+        if (const auto tx = transport_->tx_report(); !tx.empty()) why += "; " + tx;
+        if (link = transport_->link_report(); !link.empty()) why += "; channel: " + link;
+        if (const auto st = bus::get(target_.interface); st && st->any()) why += std::format("; bus: {}", *st);
+        if (transport_->fd() && transport_->brs())
+            why += "; CAN FD with BRS: data bit rate and data sample point must match the ECU - or switch BRS off in the XCP block";
+        throw std::runtime_error(why);
     }
+    message(std::format("connected ({})", transport_->frame_info(2)));
     if (res.size() < 8) throw std::runtime_error("CONNECT: short response");
     info.resource    = res[1];
     const uint8_t cm = res[2];
@@ -782,6 +799,7 @@ void XcpMaster::do_flash(const std::vector<uint8_t>& image, const XcpFlashOption
                                           transport_->frame_info(cro.size()), hex(cro));
             if (const auto tx = transport_->tx_report(); !tx.empty()) why += "; " + tx;
             if (const auto st = bus::get(target_.interface); st && st->any()) why += std::format("; bus: {}", *st);
+            if (const auto link = transport_->link_report(); !link.empty()) why += "; channel: " + link;
             throw std::runtime_error(why);
         }
     };

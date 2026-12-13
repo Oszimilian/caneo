@@ -29,19 +29,25 @@ public:
         if (!fd_) return std::format("{} bytes -> classic CAN frame, DLC {}", n, pad_ ? 8 : n);
         std::size_t len = pad_ ? std::max<std::size_t>(n, 8) : n;
         if (len > 8) len = len <= 12 ? 12 : len <= 16 ? 16 : len <= 20 ? 20 : len <= 24 ? 24 : len <= 32 ? 32 : len <= 48 ? 48 : 64;
-        return std::format("{} bytes -> CAN FD frame with BRS, length {}", n, len);
+        return std::format("{} bytes -> CAN FD frame {} BRS, length {}", n, brs_ ? "with" : "without", len);
     }
     // Channel, frame type, IDs (for the log).
     std::string describe() const
     {
         return std::format("{}, {}, master -> slave 0x{:X}, slave -> master 0x{:X}, padding {}", interface_,
-                           fd_ ? "CAN FD (BRS)" : "classic CAN", tx_id_, rx_id_, pad_ ? "on" : "off");
+                           fd_ ? (brs_ ? "CAN FD (BRS)" : "CAN FD (no BRS)") : "classic CAN", tx_id_, rx_id_,
+                           pad_ ? "on" : "off");
     }
+    // What the CAN controller of the channel really runs (bit rates, sample points, ISO FD, state, error counters),
+    // e.g. from ip -details or the gRPC server. Empty = unknown. May block briefly (runs ip / asks the server).
+    virtual std::string link_report() const { return {}; }
     // Did the CAN controller really transmit what was sent (TX confirmation)? Empty = unknown for this transport.
     virtual std::string tx_report() const { return {}; }
     bool        fd() const { return fd_; }
     bool        pad() const { return pad_; }
     void        set_pad(bool pad) { pad_ = pad; }
+    bool        brs() const { return brs_; }
+    void        set_brs(bool brs) { brs_ = brs; }   // CAN FD: bit rate switch (default on)
     const std::string& interface() const { return interface_; }
 
 protected:
@@ -51,4 +57,5 @@ protected:
     std::string interface_;
     uint32_t    tx_id_, rx_id_;
     bool        fd_, pad_;
+    bool        brs_ = true;
 };

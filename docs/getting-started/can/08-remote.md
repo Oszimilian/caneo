@@ -30,7 +30,12 @@ the GUI or `--tui` to watch the bus on the server too.
    **Query**. The block lists the server's channels with bit rate and state.
 3. Tick the channels. An optional **prefix** renames them locally (e.g. `pi_` -> `pi_can0`), useful when local
    and remote channels have the same names.
-4. Connect them to **Decode / Live / Log** as usual (no Baudrate block: the server owns the bus).
+4. Connect them to **Decode / Live / Log** as usual. Without a Baudrate block the server keeps its own bit
+   timing; with one, **Start** makes the server reconfigure that interface (bit rate, FD, data bit rate,
+   sample points; only if it differs). The block lists what each channel really runs (`ip -details`).
+   Changing the Baudrate block of a remote channel needs **no restart**: the next **Start** sends it, and
+   while the channels run, **Apply on server** (above the canvas) sends it right away. The status line shows
+   what the server set. The server does not store it: after a reboot it uses its own setting again.
 5. Save, **Start**. The menu bar shows the connection (green = connected); caneo reconnects by itself when
    the server restarts.
 

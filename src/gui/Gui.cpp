@@ -68,15 +68,15 @@ Gui::Gui(const std::vector<InterfaceConfig>& iface_configs, AppState& state)
     auto flow_editor = std::make_unique<FlowEditorWindow>(state_);
     flow_window_     = flow_editor.get();
     auto flows_list  = std::make_unique<FlowsWindow>(state_, *flow_window_);
+    flow_window_->set_home([list = flows_list.get()] { list->show_tiles(); });
     flows_list_      = flows_list.get();
+    flow_editor_     = std::move(flow_editor);   // not a window of its own: lives in the Flows tab
     // right-click a signal in the trace: a guard is a flow (CAN In -> Lua -> Scopes)
     tc->set_add_guard_callback([this](const std::string& iface, const std::string& msg, const std::string& sig) {
         flow_window_->create_flow(FlowsWindow::guard_template(iface, msg, sig));
-        flow_window_->visible = true;
-        ImGui::SetWindowFocus(flow_window_->title());
+        flows_list_->show_editor();
     });
     windows_.push_back(std::move(flows_list));
-    windows_.push_back(std::move(flow_editor));
 
     pipeline_ = std::make_unique<PipelineWindow>(state_);
 
@@ -159,10 +159,9 @@ void Gui::build_default_layout(ImGuiID dockspace_id)
     ImGui::DockBuilderDockWindow("ETH Messages", left);
     ImGui::DockBuilderDockWindow("ETH Graphs", right);
     ImGui::DockBuilderDockWindow("Send", left_bottom);
-    ImGui::DockBuilderDockWindow("Flows", left_bottom);
+    ImGui::DockBuilderDockWindow("Flows###flows_tab", right);
     ImGui::DockBuilderDockWindow("Model", left_bottom);
     ImGui::DockBuilderDockWindow("Graphs", right);
-    ImGui::DockBuilderDockWindow("Flow Editor", right);
     ImGui::DockBuilderFinish(dockspace_id);
 }
 
@@ -223,8 +222,7 @@ void Gui::render_menu_bar()
     if (eth_live && ImGui::BeginMenu("View")) {
         for (auto& w : eth_windows_)
             ImGui::MenuItem(w->title(), nullptr, &w->visible);
-        ImGui::MenuItem(flows_list_->title(), nullptr, &flows_list_->visible);
-        ImGui::MenuItem(flow_window_->title(), nullptr, &flow_window_->visible);
+        ImGui::MenuItem("Flows", nullptr, &flows_list_->visible);
         ImGui::Separator();
         if (ImGui::MenuItem("Reset layout")) {
             reset_layout_ = true;
@@ -261,7 +259,7 @@ void Gui::render_menu_bar()
     if (live && ImGui::BeginMenu("View")) {
         for (auto& w : windows_)
             if (w.get() != settings_window_)
-                ImGui::MenuItem(w->title(), nullptr, &w->visible);
+                ImGui::MenuItem(w.get() == flows_list_ ? "Flows" : w->title(), nullptr, &w->visible);
         ImGui::Separator();
         if (ImGui::MenuItem("Reset layout")) {
             reset_layout_ = true;
@@ -274,11 +272,9 @@ void Gui::render_menu_bar()
     if ((live || eth_live) && ImGui::BeginMenu("Flows")) {
         if (ImGui::MenuItem("New flow")) {
             flow_window_->start_new_flow();
-            flow_window_->visible = true;
-            ImGui::SetWindowFocus(flow_window_->title());
+            flows_list_->show_editor();
         }
-        if (ImGui::MenuItem("Flow list"))
-            flows_list_->visible = true;
+        if (ImGui::MenuItem("All flows (tiles)")) flows_list_->show_tiles(true);
         ImGui::Separator();
         ImGui::TextDisabled("Tip: right-click a signal in the trace -> Add guard");
         ImGui::EndMenu();
@@ -534,8 +530,19 @@ void Gui::render_eth_live()
         }
         w->render();
     }
-    if (flows_list_->visible) flows_list_->render();
-    if (flow_window_->visible) flow_window_->render();
+    render_flows();
+}
+
+void Gui::render_flows()
+{
+    if (!flows_list_->visible) return;
+    // new window id: a layout from before docks it next to Graphs (ETH: ETH Graphs) once
+    if (!ImGui::FindWindowSettingsByID(ImHashStr(flows_list_->title()))) {
+        const char* buddy = domain_ == Domain::Eth ? "ETH Graphs" : "Graphs";
+        if (const auto* bs = ImGui::FindWindowSettingsByID(ImHashStr(buddy)); bs && bs->DockId)
+            ImGui::SetNextWindowDockID(bs->DockId, ImGuiCond_FirstUseEver);
+    }
+    flows_list_->render();
 }
 
 void Gui::render_mode_toggle()
@@ -636,6 +643,8 @@ void Gui::render_channel_button()
     } else {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.55f, 0.2f, 1.0f));
         if (ImGui::SmallButton("Start")) {
+            // edited bit timing of remote channels needs no restart: Start sends it to the server
+            state_.adopt_remote_timing(state_.remote_timing_changes());
             channels_starting_ = true;
             starter_ = std::jthread([this] {
                 start_result_     = channel_start_(true);
@@ -943,8 +952,9 @@ void Gui::run()
             }
 
             for (auto& w : windows_)
-                if (w->visible)
+                if (w->visible && w.get() != flows_list_)
                     w->render();
+            render_flows();
         }
 
         // Load/save dialogs of the File menu live in the settings window but

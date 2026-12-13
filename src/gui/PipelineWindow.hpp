@@ -2,6 +2,8 @@
 
 #include "AppState.hpp"
 #include "FileBrowser.hpp"
+#include "ImNodesClipboard.hpp"
+#include "ImNodesInsert.hpp"
 #include "ImNodesPan.hpp"
 #include "Window.hpp"
 #include "setup/CanDevices.hpp"
@@ -42,14 +44,24 @@ private:
     void render_add_popup();
     void render_block_menu();
     void add_node(const std::string& type, float x, float y);
+    PipelineNodeSpec new_node(const std::string& type);
     void remove_node(int id);
     void set_channels(PipelineNodeSpec& n, std::vector<std::string> channels);
     PipelineNodeSpec* find(int id);
+    void              render_switch_node(PipelineNodeSpec& n);
+    std::string       source_label(int id, int port);
     void refresh_devices();
     void render_pcan_node(PipelineNodeSpec& n);
     void render_vector_node(PipelineNodeSpec& n);
     void render_grpc_node(PipelineNodeSpec& n);
     void query_remote(const PipelineNodeSpec& n);
+    void render_remote_timing();
+
+    struct RemoteApply {   // "Apply on server" of edited remote bit timing
+        std::vector<InterfaceConfig> changed;
+        std::vector<std::string>     lines, errors;
+    };
+    std::future<RemoteApply> remote_apply_;
 
     // gRPC SocketCAN: ListInterfaces of the server, per block (worker thread, polled while rendering)
     using RemoteResult = std::expected<RemoteInterfaceList, std::string>;
@@ -65,6 +77,9 @@ private:
     ImNodesEditorContext* editor_ = nullptr;
     std::string           theme_;
     ImNodesZoom           zoom_;
+    ImNodesInsert         ins_;   // drop a block onto a link
+    ImNodesClipboard<PipelineNodeSpec, PipelineLinkSpec> clip_;   // Ctrl+C / Ctrl+V
+    std::string           link_error_;   // rejected link (shown above the canvas)
 
     PipelineSpec last_;                 // to notice edits
     bool         synced_ = false;

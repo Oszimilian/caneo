@@ -23,7 +23,7 @@ public:
     const std::string& interface() const;
     // Frames with more than 8 bytes (or fd = true) go out as CAN FD frames (with BRS); the length is padded to
     // the next valid CAN FD length.
-    void send(uint64_t id, const std::vector<uint8_t>& data, bool fd = false) override;
+    void send(uint64_t id, const std::vector<uint8_t>& data, bool fd = false, bool brs = true) override;
     bool fd_enabled() const { return fd_enabled_; }
 
     friend std::ostream& operator<<(std::ostream& os, const SocketCAN& socket);

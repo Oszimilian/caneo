@@ -1,4 +1,5 @@
 #include "XcpCanTransport.hpp"
+#include "setup/CanLink.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -116,7 +117,7 @@ retry:
         f.can_id = id;
         std::size_t len = pad_ ? std::max<std::size_t>(packet.size(), 8) : packet.size();
         f.len   = static_cast<uint8_t>(fd_len(len));
-        f.flags = CANFD_BRS;
+        f.flags = brs_ ? CANFD_BRS : 0;
         std::ranges::copy(packet, f.data);
         want = CANFD_MTU;
         n    = ::write(sock_, &f, CANFD_MTU);
@@ -144,6 +145,12 @@ retry:
     if (static_cast<std::size_t>(n) != want) throw std::runtime_error("XCP: short write on " + interface_);
     ++sent_;
     last_sent_ = std::chrono::steady_clock::now();
+}
+
+std::string XcpCanTransport::link_report() const
+{
+    const auto link = read_can_link(interface_);
+    return link ? link->summary() : std::string{};
 }
 
 std::string XcpCanTransport::tx_report() const

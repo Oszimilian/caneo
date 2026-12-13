@@ -166,22 +166,23 @@ void EthPipelineWindow::render_node(PipelineNodeSpec& n)
     ImNodes::PushColorStyle(ImNodesCol_TitleBar, ti.color);
     ImNodes::PushColorStyle(ImNodesCol_TitleBarHovered, ti.color + IM_COL32(25, 25, 25, 0));
     ImNodes::PushColorStyle(ImNodesCol_TitleBarSelected, ti.color + IM_COL32(25, 25, 25, 0));
-    ImNodes::BeginNode(n.id);
+    ins_.begin_node(n.id);
     ImGui::PushID(n.id);
 
     ImNodes::BeginNodeTitleBar();
     ImGui::TextUnformatted(ti.label);
     ImNodes::EndNodeTitleBar();
+    ins_.node_button(n.id);
 
     if (eth::in_ports(n) > 0) {
-        ImNodes::BeginInputAttribute(attr_id(n.id, false, 0));
+        ins_.begin_in(attr_id(n.id, false, 0));
         const char* in_label = n.type == "proto_decode" ? "bytes"
                              : n.type == "udp_out"      ? "bytes"
                              : n.type == "proto_encode" ? "message"
                              : n.type == "live"         ? "messages"
                                                         : "messages";
         ImGui::TextUnformatted(in_label);
-        ImNodes::EndInputAttribute();
+        ins_.end_in();
     }
 
     if (n.type == "udp_in" || n.type == "udp_out") {
@@ -267,11 +268,11 @@ void EthPipelineWindow::render_node(PipelineNodeSpec& n)
     }
 
     if (eth::out_ports(n) > 0) {
-        ImNodes::BeginOutputAttribute(attr_id(n.id, true, 0));
+        ins_.begin_out(attr_id(n.id, true, 0));
         const char* out_label = n.type == "udp_in" ? "bytes" : n.type == "proto_encode" ? "bytes" : n.type == "process" ? "messages" : "message";
         ImGui::Indent(em * 6);
         ImGui::TextUnformatted(out_label);
-        ImNodes::EndOutputAttribute();
+        ins_.end_out();
     }
 
     ImGui::PopID();
@@ -366,6 +367,7 @@ void EthPipelineWindow::render_contents()
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const ImVec2 canvas = ImGui::GetContentRegionAvail();
     zoom_.begin();
+    ins_.begin_frame();
     ImNodes::BeginNodeEditor();
     zoom_.inside();
     for (auto& n : p.nodes) {
@@ -375,7 +377,10 @@ void EthPipelineWindow::render_contents()
     positions_dirty_ = false;
     for (std::size_t i = 0; i < p.links.size(); ++i) {
         const auto& l = p.links[i];
+        const bool hl = ins_.highlighted(i);   // a block is dragged over this link
+        if (hl) ImNodes::PushColorStyle(ImNodesCol_Link, IM_COL32(40, 150, 220, 255));
         ImNodes::Link(static_cast<int>(i), attr_id(l.from_node, true, l.from_port), attr_id(l.to_node, false, l.to_port));
+        if (hl) ImNodes::PopColorStyle();
     }
     const bool hovered = ImNodes::IsEditorHovered();
     ImNodes::EndNodeEditor();
@@ -400,25 +405,83 @@ void EthPipelineWindow::render_contents()
     }
     if (zoom_.changed) positions_dirty_ = true;
 
-    // new link
+    const auto can_insert = [&](int id, std::size_t li) {
+        const auto* n = find(id);
+        if (!n || eth::in_ports(*n) == 0 || eth::out_ports(*n) == 0 || ImNodesInsert::has_links(p.links, id)) return false;
+        const auto* from = find(p.links[li].from_node);
+        const auto* to   = find(p.links[li].to_node);
+        return from && to && link_ok(from->type, n->type) && link_ok(n->type, to->type);
+    };
+    // snap: allowed, new, and not replacing the source of a one-source input (Decode / Encode / UDP Out)
+    const auto snap_ok = [&](int out_attr, int in_attr) {
+        const PipelineLinkSpec l{attr_node(out_attr), attr_port(out_attr), attr_node(in_attr), attr_port(in_attr)};
+        const auto* from = find(l.from_node);
+        const auto* to   = find(l.to_node);
+        if (!from || !to || !link_ok(from->type, to->type) || std::ranges::contains(p.links, l)) return false;
+        const bool single = to->type == "proto_decode" || to->type == "proto_encode" || to->type == "udp_out";
+        return !single || std::ranges::none_of(p.links, [&](const auto& o) { return o.to_node == l.to_node; });
+    };
+    const auto name_of = [&](int id) {
+        const auto* n = find(id);
+        return n ? std::string(block_type_info(n->type).label) : std::string("?");
+    };
+    {   // drop a block onto a link -> offer to insert it there
+        std::vector<ImNodesInsert::Link> il;
+        for (const auto& l : p.links)
+            il.push_back({l.from_node, attr_id(l.from_node, true, l.from_port), l.to_node, attr_id(l.to_node, false, l.to_port)});
+        const ImNodesInsert::Snap snap{snap_ok};
+        ins_.update(il, can_insert, &snap);
+    }
+    if (const auto done = ins_.popup(name_of)) ImNodesInsert::insert_into(p.links, done->second, done->first);
+
+    // new link (drawn or snapped)
+    const auto add_link = [&](const PipelineLinkSpec& l) {
+        const auto* from = find(l.from_node);
+        const auto* to   = find(l.to_node);
+        if (from && to && link_ok(from->type, to->type)) {
+            link_error_.clear();
+            const bool single = to->type == "proto_decode" || to->type == "proto_encode" || to->type == "udp_out";
+            if (single) std::erase_if(p.links, [&](const auto& o) { return o.to_node == l.to_node; });
+            std::erase_if(p.links, [&](const auto& o) { return o == l; });
+            p.links.push_back(l);
+        } else if (from && to) {
+            link_error_ = std::format("{} cannot feed {} (UDP In -> Decode -> Live / Flows -> Encode -> UDP Out)",
+                                      block_type_info(from->type).label, block_type_info(to->type).label);
+        }
+    };
+    if (const auto made = ins_.take_snap()) {
+        const PipelineLinkSpec l{attr_node(made->first), attr_port(made->first), attr_node(made->second), attr_port(made->second)};
+        if (snap_ok(made->first, made->second)) add_link(l);
+    }
     int a = 0, b = 0;
     if (ImNodes::IsLinkCreated(&a, &b)) {
         if (!attr_is_out(a)) std::swap(a, b);
-        if (attr_is_out(a) && !attr_is_out(b) && attr_node(a) != attr_node(b)) {
-            PipelineLinkSpec l{attr_node(a), attr_port(a), attr_node(b), attr_port(b)};
-            const auto* from = find(l.from_node);
-            const auto* to   = find(l.to_node);
-            if (from && to && link_ok(from->type, to->type)) {
-                link_error_.clear();
-                const bool single = to->type == "proto_decode" || to->type == "proto_encode" || to->type == "udp_out";
-                if (single) std::erase_if(p.links, [&](const auto& o) { return o.to_node == l.to_node; });
-                std::erase_if(p.links, [&](const auto& o) { return o == l; });
-                p.links.push_back(l);
-            } else if (from && to) {
-                link_error_ = std::format("{} cannot feed {} (UDP In -> Decode -> Live / Flows -> Encode -> UDP Out)",
-                                          block_type_info(from->type).label, block_type_info(to->type).label);
-            }
+        if (attr_is_out(a) && !attr_is_out(b) && attr_node(a) != attr_node(b))
+            add_link(PipelineLinkSpec{attr_node(a), attr_port(a), attr_node(b), attr_port(b)});
+    }
+
+    // Ctrl+C / Ctrl+V: copy the selected blocks (with the links between them), paste at the mouse
+    clip_.select_pasted(p.nodes);
+    if (clip_.want_copy()) clip_.copy_selected(p.nodes, p.links);
+    if (clip_.want_paste()) {
+        std::optional<ImVec2> at;
+        if (hovered) {
+            const ImVec2 pan = ImNodes::EditorContextGetPanning();
+            const ImVec2 mp  = ImGui::GetMousePos();
+            at = ImVec2((mp.x - origin.x - pan.x) / zoom_.zoom, (mp.y - origin.y - pan.y) / zoom_.zoom);
         }
+        clip_.paste(p.nodes, p.links, next_id_, at,
+            [&](PipelineNodeSpec& n, const PipelineNodeSpec&) {
+                if (!n.name.empty())   // stream / output names are keys
+                    n.name = decltype(clip_)::unique_name(n.name, [&](const std::string& c) {
+                        return std::ranges::contains(p.nodes, c, &PipelineNodeSpec::name);
+                    });
+                if (n.type == "udp_in")   // a port can be bound once
+                    for (const auto& o : p.nodes)
+                        if (o.type == "udp_in" && o.host == n.host) n.port = std::max(n.port, o.port + 1);
+            },
+            [](const PipelineLinkSpec&) { return true; });
+        positions_dirty_ = true;
     }
 
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && hovered &&
